@@ -272,8 +272,11 @@ func StreamTransformTable(
 
 	// Commit journal records
 	if cfg.JournalLog != "" {
+		journalPath := ResolveJournalPath(filePath, cfg.JournalLog)
 		for _, je := range journalEntries {
-			_ = WriteJournalRecord(ctx, cfg.JournalLog, je.op, je.rowKey, je.payload)
+			if err := WriteJournalRecord(ctx, journalPath, je.op, je.rowKey, je.payload); err != nil {
+				return affectedCount, fmt.Errorf("table updated successfully but journal logging failed: %w", err)
+			}
 		}
 	}
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/pipik-roman/rowlite/internal/core"
@@ -419,6 +420,84 @@ Important notes to stay at bottom.
 
 	if string(data) != expected {
 		t.Errorf("got:\n%s\nwant:\n%s", string(data), expected)
+	}
+}
+
+func TestStreamTransformTable_RelativeJournalPath(t *testing.T) {
+	tmpDir := t.TempDir()
+	tablesDir := filepath.Join(tmpDir, "subfolder")
+	if err := os.MkdirAll(tablesDir, 0755); err != nil {
+		t.Fatalf("failed to create tables dir: %v", err)
+	}
+
+	tablePath := filepath.Join(tablesDir, "tasks.table.md")
+	initialContent := `---
+rowlite:
+  unique: [id]
+  journal_log: _journal/test.log
+---
+| id | name |
+| --- | --- |
+| 1 | Alice |
+`
+	if err := os.WriteFile(tablePath, []byte(initialContent), 0644); err != nil {
+		t.Fatalf("failed to write table file: %v", err)
+	}
+
+	cfg, existingRows, err := core.ParseFrontmatterAndContent(context.Background(), tablePath, core.ContentModeAuto)
+	if err != nil {
+		t.Fatalf("ParseFrontmatterAndContent failed: %v", err)
+	}
+
+	err = core.AppendRowsWithOptions(context.Background(), tablePath, cfg, existingRows, []map[string]string{{"id": "2", "name": "Bob"}}, "")
+	if err != nil {
+		t.Fatalf("AppendRowsWithOptions failed: %v", err)
+	}
+
+	// Verify journal was created at tablesDir/_journal/test.log
+	expectedJournal := filepath.Join(tablesDir, "_journal", "test.log")
+	data, err := os.ReadFile(expectedJournal)
+	if err != nil {
+		t.Fatalf("expected journal at %s, but read failed: %v", expectedJournal, err)
+	}
+	if !strings.Contains(string(data), "| APPEND | 2 |") {
+		t.Errorf("expected APPEND record in journal, got: %s", string(data))
+	}
+}
+
+func TestStreamTransformTable_JournalErrorPropagation(t *testing.T) {
+	tmpDir := t.TempDir()
+	unwritableJournal := filepath.Join(tmpDir, "unwritable_journal")
+	// Create directory with the same name as journal file so os.OpenFile will fail
+	if err := os.MkdirAll(unwritableJournal, 0755); err != nil {
+		t.Fatalf("failed to create dir: %v", err)
+	}
+
+	tablePath := filepath.Join(tmpDir, "table.md")
+	initialContent := `---
+rowlite:
+  unique: [id]
+  journal_log: unwritable_journal
+---
+| id | name |
+| --- | --- |
+| 1 | Alice |
+`
+	if err := os.WriteFile(tablePath, []byte(initialContent), 0644); err != nil {
+		t.Fatalf("failed to write table: %v", err)
+	}
+
+	cfg, existingRows, err := core.ParseFrontmatterAndContent(context.Background(), tablePath, core.ContentModeAuto)
+	if err != nil {
+		t.Fatalf("ParseFrontmatterAndContent failed: %v", err)
+	}
+
+	err = core.AppendRowsWithOptions(context.Background(), tablePath, cfg, existingRows, []map[string]string{{"id": "2", "name": "Bob"}}, "")
+	if err == nil {
+		t.Fatalf("expected error when journal logging fails, got nil")
+	}
+	if !strings.Contains(err.Error(), "table updated successfully but journal logging failed:") {
+		t.Errorf("expected error message to contain %q, got: %v", "table updated successfully but journal logging failed:", err)
 	}
 }
 

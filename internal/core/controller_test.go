@@ -3,6 +3,7 @@ package core_test
 import (
 	"context"
 	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -679,6 +680,111 @@ func TestIsSortedBy(t *testing.T) {
 	}
 	if cfgWithRules.IsSortedBy("priority", "desc") {
 		t.Error("expected IsSortedBy('priority', 'desc') to be false (not primary sort column)")
+	}
+}
+
+func TestResolveJournalPath(t *testing.T) {
+	tests := []struct {
+		name          string
+		tableFilePath string
+		journalLog    string
+		want          string
+	}{
+		{
+			name:          "EmptyJournalLog",
+			tableFilePath: "table.md",
+			journalLog:    "",
+			want:          "",
+		},
+		{
+			name:          "BareFilename",
+			tableFilePath: filepath.Join("tables", "items.table.md"),
+			journalLog:    "items.log",
+			want:          filepath.Join("tables", "items.log"),
+		},
+		{
+			name:          "NestedRelativeForwardSlash",
+			tableFilePath: filepath.Join("data", "table.md"),
+			journalLog:    "_journal/table.log",
+			want:          filepath.Join("data", "_journal", "table.log"),
+		},
+		{
+			name:          "RelativeWithParentTraversal",
+			tableFilePath: filepath.Join("data", "nested", "table.md"),
+			journalLog:    "../logs/audit.log",
+			want:          filepath.Join("data", "logs", "audit.log"),
+		},
+		{
+			name:          "TableInCurrentDir",
+			tableFilePath: "table.md",
+			journalLog:    "_journal/table.log",
+			want:          filepath.Join("_journal", "table.log"),
+		},
+		{
+			name:          "SlashNormalization",
+			tableFilePath: filepath.Join("data", "nested", "table.md"),
+			journalLog:    "_journal/sub/audit.log",
+			want:          filepath.Join("data", "nested", "_journal", "sub", "audit.log"),
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got := core.ResolveJournalPath(tc.tableFilePath, tc.journalLog)
+			if got != tc.want {
+				t.Errorf("ResolveJournalPath(%q, %q) = %q, want %q", tc.tableFilePath, tc.journalLog, got, tc.want)
+			}
+		})
+	}
+
+	// OS-specific absolute path tests
+	if filepath.Separator == '\\' {
+		t.Run("AbsoluteWindowsPath", func(t *testing.T) {
+			table := `C:\data\table.md`
+			log := `C:\audit\log.txt`
+			got := core.ResolveJournalPath(table, log)
+			want := `C:\audit\log.txt`
+			if got != want {
+				t.Errorf("got %q, want %q", got, want)
+			}
+		})
+	} else {
+		t.Run("AbsoluteUnixPath", func(t *testing.T) {
+			table := "/data/table.md"
+			log := "/var/log/audit.log"
+			got := core.ResolveJournalPath(table, log)
+			want := "/var/log/audit.log"
+			if got != want {
+				t.Errorf("got %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+func TestWriteJournalRecord_LazyDirectoryCreation(t *testing.T) {
+	tmpDir := t.TempDir()
+	journalPath := filepath.Join(tmpDir, "logs", "nested", "journal.log")
+
+	// Ensure directory does not exist initially
+	if _, err := os.Stat(filepath.Dir(journalPath)); !os.IsNotExist(err) {
+		t.Fatalf("expected dir to not exist initially")
+	}
+
+	err := core.WriteJournalRecord(context.Background(), journalPath, "APPEND", "1", map[string]string{"id": "1", "name": "Alice"})
+	if err != nil {
+		t.Fatalf("WriteJournalRecord failed: %v", err)
+	}
+
+	data, err := os.ReadFile(journalPath)
+	if err != nil {
+		t.Fatalf("failed to read journal file: %v", err)
+	}
+	content := string(data)
+	if !strings.Contains(content, "| timestamp | operation | row_key | details |") {
+		t.Errorf("journal header missing: %s", content)
+	}
+	if !strings.Contains(content, "| APPEND | 1 |") {
+		t.Errorf("journal record missing: %s", content)
 	}
 }
 

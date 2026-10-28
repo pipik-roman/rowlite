@@ -489,3 +489,45 @@ func TestParseSetExpressions(t *testing.T) {
 		t.Errorf("expected error for invalid expression without equals")
 	}
 }
+
+func TestUpdateWithOptions_RelativeJournalPath(t *testing.T) {
+	tmpDir := t.TempDir()
+	subfolder := filepath.Join(tmpDir, "subfolder")
+	if err := os.MkdirAll(subfolder, 0755); err != nil {
+		t.Fatalf("failed to create subfolder: %v", err)
+	}
+
+	tablePath := filepath.Join(subfolder, "users.table.md")
+	initialContent := `---
+rowlite:
+  unique: [id]
+  journal_log: _journal/update.log
+---
+| id | name | status |
+| --- | --- | --- |
+| 1 | Alice | pending |
+`
+	if err := os.WriteFile(tablePath, []byte(initialContent), 0644); err != nil {
+		t.Fatalf("failed to write initial table: %v", err)
+	}
+
+	ctx := context.Background()
+	cnt, err := UpdateWithOptions(ctx, tablePath, []string{"id == 1"}, PositionalOptions{}, map[string]string{
+		"status": "active",
+	}, "", false, false)
+	if err != nil {
+		t.Fatalf("UpdateWithOptions failed: %v", err)
+	}
+	if cnt != 1 {
+		t.Errorf("expected 1 updated row, got %d", cnt)
+	}
+
+	expectedJournal := filepath.Join(subfolder, "_journal", "update.log")
+	data, err := os.ReadFile(expectedJournal)
+	if err != nil {
+		t.Fatalf("expected journal at %s, but read failed: %v", expectedJournal, err)
+	}
+	if !strings.Contains(string(data), "| UPDATE | 1 |") {
+		t.Errorf("expected UPDATE record in journal, got: %s", string(data))
+	}
+}

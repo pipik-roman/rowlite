@@ -3,6 +3,7 @@ package core_test
 import (
 	"context"
 	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -680,5 +681,216 @@ func TestIsSortedBy(t *testing.T) {
 	if cfgWithRules.IsSortedBy("priority", "desc") {
 		t.Error("expected IsSortedBy('priority', 'desc') to be false (not primary sort column)")
 	}
+}
+
+func TestParseFrontmatter_RequiredColumns_InvalidColumn(t *testing.T) {
+	tmpDir := t.TempDir()
+	filePath := filepath.Join(tmpDir, "invalid_req.md")
+	content := `---
+rowlite:
+  required: [taks]
+---
+| id | task | status |
+| --- | --- | --- |
+`
+	if err := os.WriteFile(filePath, []byte(content), 0644); err != nil {
+		t.Fatalf("failed to write test file: %v", err)
+	}
+
+	_, _, err := core.ParseFrontmatterAndContent(context.Background(), filePath, core.ContentModeNone)
+	if err == nil {
+		t.Fatalf("expected error for nonexistent required column 'taks', got nil")
+	}
+	if !strings.Contains(err.Error(), "required column") || !strings.Contains(err.Error(), "task") {
+		t.Errorf("expected error mentioning required column suggestion, got: %v", err)
+	}
+}
+
+func TestAppendRowsWithOptions_RequiredConstraints(t *testing.T) {
+	tmpDir := t.TempDir()
+
+	t.Run("positive control - all required columns present", func(t *testing.T) {
+		filePath := filepath.Join(tmpDir, "table_pos.md")
+		content := `---
+rowlite:
+  required: [task, status]
+---
+| id | task | status |
+| --- | --- | --- |
+`
+		if err := os.WriteFile(filePath, []byte(content), 0644); err != nil {
+			t.Fatalf("failed to write test file: %v", err)
+		}
+
+		err := core.AppendRow(context.Background(), filePath, map[string]string{
+			"id":     "1",
+			"task":   "Write docs",
+			"status": "TODO",
+		})
+		if err != nil {
+			t.Fatalf("unexpected error appending valid row: %v", err)
+		}
+	})
+
+	t.Run("negative control - missing required column in sparse row", func(t *testing.T) {
+		filePath := filepath.Join(tmpDir, "table_missing.md")
+		content := `---
+rowlite:
+  required: [task, status]
+---
+| id | task | status |
+| --- | --- | --- |
+`
+		if err := os.WriteFile(filePath, []byte(content), 0644); err != nil {
+			t.Fatalf("failed to write test file: %v", err)
+		}
+
+		err := core.AppendRow(context.Background(), filePath, map[string]string{
+			"id":     "2",
+			"status": "TODO",
+		})
+		if err == nil {
+			t.Fatalf("expected constraint violation error for omitted required column 'task', got nil")
+		}
+		if !strings.Contains(err.Error(), "constraint violation") || !strings.Contains(err.Error(), "task") {
+			t.Errorf("expected error containing 'constraint violation' and column 'task', got: %v", err)
+		}
+	})
+
+	t.Run("negative control - explicit empty string", func(t *testing.T) {
+		filePath := filepath.Join(tmpDir, "table_empty.md")
+		content := `---
+rowlite:
+  required: [task]
+---
+| id | task | status |
+| --- | --- | --- |
+`
+		if err := os.WriteFile(filePath, []byte(content), 0644); err != nil {
+			t.Fatalf("failed to write test file: %v", err)
+		}
+
+		err := core.AppendRow(context.Background(), filePath, map[string]string{
+			"id":     "3",
+			"task":   "",
+			"status": "TODO",
+		})
+		if err == nil {
+			t.Fatalf("expected constraint violation error for empty string 'task', got nil")
+		}
+		if !strings.Contains(err.Error(), "constraint violation") {
+			t.Errorf("expected constraint violation error, got: %v", err)
+		}
+	})
+
+	t.Run("negative control - whitespace only", func(t *testing.T) {
+		filePath := filepath.Join(tmpDir, "table_whitespace.md")
+		content := `---
+rowlite:
+  required: [task]
+---
+| id | task | status |
+| --- | --- | --- |
+`
+		if err := os.WriteFile(filePath, []byte(content), 0644); err != nil {
+			t.Fatalf("failed to write test file: %v", err)
+		}
+
+		err := core.AppendRow(context.Background(), filePath, map[string]string{
+			"id":     "4",
+			"task":   "   \t  ",
+			"status": "TODO",
+		})
+		if err == nil {
+			t.Fatalf("expected constraint violation error for whitespace 'task', got nil")
+		}
+		if !strings.Contains(err.Error(), "constraint violation") {
+			t.Errorf("expected constraint violation error, got: %v", err)
+		}
+	})
+
+	t.Run("autoincrement compatibility - required auto-inc column omitted", func(t *testing.T) {
+		filePath := filepath.Join(tmpDir, "table_autoinc.md")
+		content := `---
+rowlite:
+  required: [id, task]
+  autoincrement:
+    column: id
+---
+| id | task |
+| --- | --- |
+`
+		if err := os.WriteFile(filePath, []byte(content), 0644); err != nil {
+			t.Fatalf("failed to write test file: %v", err)
+		}
+
+		err := core.AppendRow(context.Background(), filePath, map[string]string{
+			"task": "Auto task",
+		})
+		if err != nil {
+			t.Fatalf("expected auto-increment to populate required 'id', but got: %v", err)
+		}
+	})
+
+	t.Run("audit insert compatibility - required created_at omitted", func(t *testing.T) {
+		filePath := filepath.Join(tmpDir, "table_audit.md")
+		content := `---
+rowlite:
+  required: [created_at, task]
+  audit:
+    insert: "created_at"
+---
+| id | task | created_at |
+| --- | --- | --- |
+`
+		if err := os.WriteFile(filePath, []byte(content), 0644); err != nil {
+			t.Fatalf("failed to write test file: %v", err)
+		}
+
+		err := core.AppendRow(context.Background(), filePath, map[string]string{
+			"id":   "1",
+			"task": "Audit task",
+		})
+		if err != nil {
+			t.Fatalf("expected audit insert to populate required 'created_at', but got: %v", err)
+		}
+	})
+
+	t.Run("batch atomicity - whole batch aborts if one row violates constraint", func(t *testing.T) {
+		filePath := filepath.Join(tmpDir, "table_batch.md")
+		content := `---
+rowlite:
+  required: [task]
+---
+| id | task |
+| --- | --- |
+`
+		if err := os.WriteFile(filePath, []byte(content), 0644); err != nil {
+			t.Fatalf("failed to write test file: %v", err)
+		}
+
+		cfg, existingRows, err := core.ParseFrontmatterAndContent(context.Background(), filePath, core.ContentModeAuto)
+		if err != nil {
+			t.Fatalf("ParseFrontmatterAndContent failed: %v", err)
+		}
+
+		batchRows := []map[string]string{
+			{"id": "1", "task": "Row 1"},
+			{"id": "2", "task": ""},
+		}
+		err = core.AppendRowsWithOptions(context.Background(), filePath, cfg, existingRows, batchRows, "")
+		if err == nil {
+			t.Fatalf("expected batch append to fail on row 2, got nil")
+		}
+
+		// Verify zero rows were written
+		_, rowsAfter, err := core.ParseFrontmatterAndContent(context.Background(), filePath, core.ContentModeAll)
+		if err != nil {
+			t.Fatalf("ParseFrontmatterAndContent after failed batch: %v", err)
+		}
+		if len(rowsAfter) != 0 {
+			t.Errorf("expected 0 rows after aborted batch, got %d", len(rowsAfter))
+		}
+	})
 }
 

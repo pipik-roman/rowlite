@@ -489,3 +489,152 @@ func TestParseSetExpressions(t *testing.T) {
 		t.Errorf("expected error for invalid expression without equals")
 	}
 }
+
+func TestUpdateWithOptions_RequiredConstraints(t *testing.T) {
+	content := `---
+rowlite:
+  required: [task]
+---
+| id | task | status |
+| --- | --- | --- |
+| 1 | Original task | TODO |
+| 2 |  | TODO |
+`
+
+	t.Run("positive control - update required column to valid value", func(t *testing.T) {
+		filePath := createTestTable(t, content)
+		count, err := UpdateWithOptions(
+			context.Background(),
+			filePath,
+			[]string{"id == 1"},
+			PositionalOptions{},
+			map[string]string{"task": "Updated task"},
+			"",
+			false,
+			false,
+		)
+		if err != nil {
+			t.Fatalf("unexpected error updating required column: %v", err)
+		}
+		if count != 1 {
+			t.Errorf("expected 1 updated row, got %d", count)
+		}
+
+		_, rows, err := ParseFrontmatterAndContent(context.Background(), filePath, ContentModeAll)
+		if err != nil {
+			t.Fatalf("ParseFrontmatterAndContent failed: %v", err)
+		}
+		if rows[0][1] != "Updated task" {
+			t.Errorf("expected task to be 'Updated task', got %q", rows[0][1])
+		}
+	})
+
+	t.Run("positive control - update unconstrained column", func(t *testing.T) {
+		filePath := createTestTable(t, content)
+		count, err := UpdateWithOptions(
+			context.Background(),
+			filePath,
+			[]string{"id == 1"},
+			PositionalOptions{},
+			map[string]string{"status": "DONE"},
+			"",
+			false,
+			false,
+		)
+		if err != nil {
+			t.Fatalf("unexpected error updating unconstrained column: %v", err)
+		}
+		if count != 1 {
+			t.Errorf("expected 1 updated row, got %d", count)
+		}
+	})
+
+	t.Run("negative control - setting required column to empty string", func(t *testing.T) {
+		filePath := createTestTable(t, content)
+		_, err := UpdateWithOptions(
+			context.Background(),
+			filePath,
+			[]string{"id == 1"},
+			PositionalOptions{},
+			map[string]string{"task": ""},
+			"",
+			false,
+			false,
+		)
+		if err == nil {
+			t.Fatalf("expected constraint violation error when setting required column to empty string, got nil")
+		}
+		if !strings.Contains(err.Error(), "cannot be set to empty") || !strings.Contains(err.Error(), "task") {
+			t.Errorf("expected error containing 'cannot be set to empty' and 'task', got: %v", err)
+		}
+	})
+
+	t.Run("negative control - setting required column to whitespace", func(t *testing.T) {
+		filePath := createTestTable(t, content)
+		_, err := UpdateWithOptions(
+			context.Background(),
+			filePath,
+			[]string{"id == 1"},
+			PositionalOptions{},
+			map[string]string{"task": "   \t  "},
+			"",
+			false,
+			false,
+		)
+		if err == nil {
+			t.Fatalf("expected constraint violation error when setting required column to whitespace, got nil")
+		}
+		if !strings.Contains(err.Error(), "cannot be set to empty") {
+			t.Errorf("expected error containing 'cannot be set to empty', got: %v", err)
+		}
+	})
+
+	t.Run("negative control - dryRun fails fast on required column violation", func(t *testing.T) {
+		filePath := createTestTable(t, content)
+		_, err := UpdateWithOptions(
+			context.Background(),
+			filePath,
+			[]string{"id == 1"},
+			PositionalOptions{},
+			map[string]string{"task": ""},
+			"",
+			false,
+			true, // dryRun = true
+		)
+		if err == nil {
+			t.Fatalf("expected dryRun to fail fast on required column violation, got nil")
+		}
+		if !strings.Contains(err.Error(), "cannot be set to empty") {
+			t.Errorf("expected error containing 'cannot be set to empty', got: %v", err)
+		}
+	})
+
+	t.Run("legacy data compatibility - updating other columns preserves legacy blank required values", func(t *testing.T) {
+		filePath := createTestTable(t, content)
+		// Row 2 has empty task, but we are updating only status
+		count, err := UpdateWithOptions(
+			context.Background(),
+			filePath,
+			[]string{"id == 2"},
+			PositionalOptions{},
+			map[string]string{"status": "IN_PROGRESS"},
+			"",
+			false,
+			false,
+		)
+		if err != nil {
+			t.Fatalf("expected updating unconstrained column on legacy blank row to succeed, got: %v", err)
+		}
+		if count != 1 {
+			t.Errorf("expected 1 row updated, got %d", count)
+		}
+
+		_, rows, err := ParseFrontmatterAndContent(context.Background(), filePath, ContentModeAll)
+		if err != nil {
+			t.Fatalf("ParseFrontmatterAndContent failed: %v", err)
+		}
+		if rows[1][2] != "IN_PROGRESS" {
+			t.Errorf("expected status 'IN_PROGRESS', got %q", rows[1][2])
+		}
+	})
+}

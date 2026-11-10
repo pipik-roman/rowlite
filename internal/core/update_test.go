@@ -489,3 +489,38 @@ func TestParseSetExpressions(t *testing.T) {
 		t.Errorf("expected error for invalid expression without equals")
 	}
 }
+
+func TestParseUpdateData_Primitives(t *testing.T) {
+	// Verify JSON with numbers, booleans, and null
+	input := `{"reactions": 4, "active": false, "cleared": null}`
+	res, err := ParseUpdateData(input)
+	if err != nil {
+		t.Fatalf("ParseUpdateData failed: %v", err)
+	}
+	if res["reactions"] != "4" {
+		t.Errorf("expected reactions='4', got %q", res["reactions"])
+	}
+	if res["active"] != "false" {
+		t.Errorf("expected active='false', got %q", res["active"])
+	}
+	// Critical bug fix: cleared must be empty string "", NOT "<nil>"
+	if res["cleared"] != "" {
+		t.Errorf("expected cleared='', got %q (must not be '<nil>')", res["cleared"])
+	}
+}
+
+func TestParseUpdateData_NumericPrecision(t *testing.T) {
+	// Verify large 64-bit integer (> 2^53 - 1) and large float (no scientific notation)
+	input := `{"big": 9007199254740993, "million": 1000000.0}`
+	res, err := ParseUpdateData(input)
+	if err != nil {
+		t.Fatalf("ParseUpdateData failed: %v", err)
+	}
+	if res["big"] != "9007199254740993" {
+		t.Errorf("expected big='9007199254740993', got %q", res["big"])
+	}
+	if res["million"] != "1000000" {
+		t.Errorf("expected million='1000000', got %q (must not be '1e+06')", res["million"])
+	}
+}
+

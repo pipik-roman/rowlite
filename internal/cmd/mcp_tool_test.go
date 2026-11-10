@@ -100,3 +100,28 @@ func TestMCPConfigCache_WithETag(t *testing.T) {
 		t.Errorf("expected item to be deleted from cache after Invalidate")
 	}
 }
+
+func TestMCPCoerceRow(t *testing.T) {
+	raw := map[string]any{
+		"impressions": float64(103),
+		"reactions":   4,
+		"active":      true,
+		"note":        nil,
+	}
+	coerced, err := core.CoerceRow(raw)
+	if err != nil {
+		t.Fatalf("CoerceRow failed: %v", err)
+	}
+	expected := map[string]string{
+		"impressions": "103",
+		"reactions":   "4",
+		"active":      "true",
+		"note":        "",
+	}
+	for k, want := range expected {
+		if got := coerced[k]; got != want {
+			t.Errorf("key %q: got %q, want %q", k, got, want)
+		}
+	}
+}
+

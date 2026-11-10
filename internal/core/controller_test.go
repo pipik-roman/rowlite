@@ -329,6 +329,37 @@ func TestParseInputData(t *testing.T) {
 	if err == nil {
 		t.Errorf("expected error on inconsistent CSV columns count")
 	}
+
+	// 6. Single JSON object with mixed primitive types (numbers, booleans, null)
+	headersExtended := []string{"id", "description", "impressions", "score", "flag", "empty"}
+	gotPrimitives, err := core.ParseInputData(core.TableConfig{Headers: headersExtended}, `{"id": 10, "description": "test", "impressions": 103, "score": 9.5, "flag": true, "empty": null}`)
+	if err != nil {
+		t.Fatalf("ParseInputData JSON primitives failed: %v", err)
+	}
+	wantPrimitives := []map[string]string{{
+		"id":          "10",
+		"description": "test",
+		"impressions": "103",
+		"score":       "9.5",
+		"flag":        "true",
+		"empty":       "",
+	}}
+	if !reflect.DeepEqual(gotPrimitives, wantPrimitives) {
+		t.Errorf("ParseInputData primitives got = %v, want %v", gotPrimitives, wantPrimitives)
+	}
+
+	// 7. JSON array with mixed primitive types
+	gotArrayPrimitives, err := core.ParseInputData(core.TableConfig{Headers: []string{"id", "reactions", "active"}}, `[{"id": 1, "reactions": 4, "active": true}, {"id": 2, "reactions": 0, "active": false}]`)
+	if err != nil {
+		t.Fatalf("ParseInputData JSON array primitives failed: %v", err)
+	}
+	wantArrayPrimitives := []map[string]string{
+		{"id": "1", "reactions": "4", "active": "true"},
+		{"id": "2", "reactions": "0", "active": "false"},
+	}
+	if !reflect.DeepEqual(gotArrayPrimitives, wantArrayPrimitives) {
+		t.Errorf("ParseInputData array primitives got = %v, want %v", gotArrayPrimitives, wantArrayPrimitives)
+	}
 }
 
 func TestZeroConfigAuditing(t *testing.T) {

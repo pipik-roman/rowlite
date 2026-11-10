@@ -1372,6 +1372,81 @@ func TestDeleteCmd_OCC(t *testing.T) {
 	}
 }
 
+func TestAppendCmd_JSONPrimitives(t *testing.T) {
+	tmpDir := t.TempDir()
+	dbPath := filepath.Join(tmpDir, "posts.md")
+
+	// 1. Initialize table
+	initCmd := silenceCmd(cmd.NewInitCmd())
+	initCmd.SetArgs([]string{dbPath, "--columns", "id,impressions,active"})
+	if err := initCmd.Execute(); err != nil {
+		t.Fatalf("init failed: %v", err)
+	}
+
+	// 2. Append using positional JSON with number and boolean primitives
+	appendCmd1 := silenceCmd(cmd.NewAppendCmd())
+	appendCmd1.SetArgs([]string{dbPath, `{"id": 1, "impressions": 103, "active": true}`})
+	if err := appendCmd1.Execute(); err != nil {
+		t.Fatalf("append with positional primitives failed: %v", err)
+	}
+
+	// 3. Append using --row flag with number and boolean primitives
+	appendCmd2 := silenceCmd(cmd.NewAppendCmd())
+	appendCmd2.SetArgs([]string{dbPath, "--row", `{"id": 2, "impressions": 0, "active": false}`})
+	if err := appendCmd2.Execute(); err != nil {
+		t.Fatalf("append with --row primitives failed: %v", err)
+	}
+
+	// 4. Verify table contents on disk
+	data, err := os.ReadFile(dbPath)
+	if err != nil {
+		t.Fatalf("failed to read table file: %v", err)
+	}
+	content := string(data)
+	if !strings.Contains(content, "| 1 | 103 | true |") {
+		t.Errorf("expected row '| 1 | 103 | true |', got content:\n%s", content)
+	}
+	if !strings.Contains(content, "| 2 | 0 | false |") {
+		t.Errorf("expected row '| 2 | 0 | false |', got content:\n%s", content)
+	}
+}
+
+func TestUpdateCmd_JSONPrimitives(t *testing.T) {
+	tmpDir := t.TempDir()
+	dbPath := filepath.Join(tmpDir, "posts.md")
+
+	// 1. Initialize table
+	content := `| id | impressions | note |
+| --- | --- | --- |
+| 1 | 100 | initial |
+| 2 | 200 | keep |
+`
+	if err := os.WriteFile(dbPath, []byte(content), 0644); err != nil {
+		t.Fatalf("failed to write test table: %v", err)
+	}
+
+	// 2. Update with JSON primitives (number + null)
+	updateCmd := silenceCmd(cmd.NewUpdateCmd())
+	updateCmd.SetArgs([]string{dbPath, "--where", "id == 1", "--data", `{"impressions": 300, "note": null}`})
+	if err := updateCmd.Execute(); err != nil {
+		t.Fatalf("update with JSON primitives failed: %v", err)
+	}
+
+	// 3. Verify content: impressions updated to 300, note cleared to empty cell, NOT "<nil>"
+	data, err := os.ReadFile(dbPath)
+	if err != nil {
+		t.Fatalf("failed to read table file: %v", err)
+	}
+	fileStr := string(data)
+	if strings.Contains(fileStr, "<nil>") {
+		t.Errorf("table contains corrupted '<nil>' string:\n%s", fileStr)
+	}
+	if !strings.Contains(fileStr, "| 1 | 300 |  |") && !strings.Contains(fileStr, "| 1 | 300 ||") {
+		t.Errorf("expected updated row '| 1 | 300 |  |', got:\n%s", fileStr)
+	}
+}
+
+
 
 
 

@@ -25,6 +25,7 @@ sys.path.insert(0, REPO_ROOT)
 from benchmarks.token_efficiency.agent_loop import (
     BASELINE_TOOLS,
     GREP_REPLACE_TOOLS,
+    STRICT_GREP_REPLACE_TOOLS,
     SCENARIOS,
     Scenario,
     execute_live_agent_loop,
@@ -56,12 +57,13 @@ def run_benchmark_run(
     work_dir: Optional[str] = None,
     api_base: Optional[str] = None,
     api_key: Optional[str] = None,
-) -> Tuple[RunTelemetry, RunTelemetry, RunTelemetry]:
+) -> Tuple[RunTelemetry, RunTelemetry, RunTelemetry, RunTelemetry]:
     """
-    Executes a benchmark run evaluating 3 experimental conditions under identical canonical fixtures:
+    Executes a benchmark run evaluating 4 experimental conditions under identical canonical fixtures:
       Arm 1: Baseline Whole-File Tools (read_file, write_file)
       Arm 2: Baseline Targeted Editing Tools (grep_search, replace_file_content, read_file, write_file)
-      Arm 3: Rowlite Native MCP Server (rowlite_update, rowlite_append, rowlite_list, etc.)
+      Arm 3: Strict Grep & Replace Only (grep_search, replace_file_content — no read_file/write_file fallback)
+      Arm 4: Rowlite Native MCP Server (rowlite_update, rowlite_append, rowlite_list, etc.)
     """
     orig_cwd = os.getcwd()
     temp_dir = None
@@ -140,7 +142,39 @@ def run_benchmark_run(
                 )
             )
 
-        # --- CONDITION 3: Rowlite Native MCP Server ---
+        # --- CONDITION 3: Strict Grep & Replace Only (no read_file/write_file fallback) ---
+        extract_canonical_fixture(
+            num_rows=num_rows,
+            target_path=table_path,
+            rowlite_bin=rowlite_bin,
+            repo_root=REPO_ROOT,
+        )
+
+        if simulate or not model:
+            b_strict_grep_telemetry = execute_simulated_agent_loop(
+                scenario=scenario,
+                condition_name="baseline_strict_grep",
+                num_rows=num_rows,
+                tools=STRICT_GREP_REPLACE_TOOLS,
+            )
+        else:
+            async def strict_grep_dispatcher(name, args):
+                return handle_grep_replace_tool(name, args)
+
+            b_strict_grep_telemetry = asyncio.run(
+                execute_live_agent_loop(
+                    model=model,
+                    scenario=scenario,
+                    tools=STRICT_GREP_REPLACE_TOOLS,
+                    tool_dispatcher=strict_grep_dispatcher,
+                    condition_name="baseline_strict_grep",
+                    num_rows=num_rows,
+                    api_base=api_base,
+                    api_key=api_key,
+                )
+            )
+
+        # --- CONDITION 4: Rowlite Native MCP Server ---
         extract_canonical_fixture(
             num_rows=num_rows,
             target_path=table_path,
@@ -176,7 +210,7 @@ def run_benchmark_run(
                     )
                 )
 
-        return b_whole_telemetry, b_grep_telemetry, rowlite_telemetry
+        return b_whole_telemetry, b_grep_telemetry, b_strict_grep_telemetry, rowlite_telemetry
 
     finally:
         os.chdir(orig_cwd)
@@ -184,48 +218,55 @@ def run_benchmark_run(
             temp_dir.cleanup()
 
 
-def format_comparison_table(b_whole: RunTelemetry, b_grep: RunTelemetry, r: RunTelemetry, scenario_name: str) -> str:
+def _used_grep_search(telemetry: RunTelemetry) -> bool:
+    return any("grep_search" in tr.tool_calls for tr in telemetry.turn_records)
+
+
+def format_comparison_table(
+    b_whole: RunTelemetry,
+    b_grep: RunTelemetry,
+    b_strict_grep: RunTelemetry,
+    r: RunTelemetry,
+    scenario_name: str,
+) -> str:
     whole_diff = b_whole.total_tokens - r.total_tokens
     whole_savings_pct = (whole_diff / b_whole.total_tokens * 100) if b_whole.total_tokens > 0 else 0.0
 
     grep_diff = b_grep.total_tokens - r.total_tokens
     grep_savings_pct = (grep_diff / b_grep.total_tokens * 100) if b_grep.total_tokens > 0 else 0.0
 
-    vis_whole_savings = ((b_whole.visible_completion_tokens - r.visible_completion_tokens) / b_whole.visible_completion_tokens * 100) if b_whole.visible_completion_tokens > 0 else 0.0
-    vis_grep_savings = ((b_grep.visible_completion_tokens - r.visible_completion_tokens) / b_grep.visible_completion_tokens * 100) if b_grep.visible_completion_tokens > 0 else 0.0
+    strict_diff = b_strict_grep.total_tokens - r.total_tokens
+    strict_savings_pct = (strict_diff / b_strict_grep.total_tokens * 100) if b_strict_grep.total_tokens > 0 else 0.0
 
-    reasoning_whole_savings = ((b_whole.reasoning_tokens - r.reasoning_tokens) / b_whole.reasoning_tokens * 100) if b_whole.reasoning_tokens > 0 else 0.0
-    reasoning_grep_savings = ((b_grep.reasoning_tokens - r.reasoning_tokens) / b_grep.reasoning_tokens * 100) if b_grep.reasoning_tokens > 0 else 0.0
-
-    comp_whole_savings = ((b_whole.total_completion_tokens - r.total_completion_tokens) / b_whole.total_completion_tokens * 100) if b_whole.total_completion_tokens > 0 else 0.0
-    comp_grep_savings = ((b_grep.total_completion_tokens - r.total_completion_tokens) / b_grep.total_completion_tokens * 100) if b_grep.total_completion_tokens > 0 else 0.0
+    grep_col_header = "Grep+Fallback" if _used_grep_search(b_grep) else "Grep* (NoGrep)"
 
     lines = [
-        f"\n========================================================================================================================",
+        f"\n==========================================================================================================================================",
         f" SCENARIO: {scenario_name} (Dataset: {r.num_rows} rows from canonical large_table_10k.md)",
-        f"========================================================================================================================",
-        f" {'Operational Vector':<34} | {'Whole-File Base':<18} | {'Grep-Replace Base':<18} | {'Rowlite (MCP)':<18} | {'vs Grep':<10} | {'vs Whole':<10}",
-        f"-----------------------------------+--------------------+--------------------+--------------------+------------+------------",
-        f" {'Turn 1 Prompt (Schema Tax)':<34} | {b_whole.turn1_prompt_tokens:>12} tok | {b_grep.turn1_prompt_tokens:>12} tok | {r.turn1_prompt_tokens:>12} tok | {r.turn1_prompt_tokens - b_grep.turn1_prompt_tokens:>+8} tok | {r.turn1_prompt_tokens - b_whole.turn1_prompt_tokens:>+8} tok",
-        f" {'Subsequent Context Ingestion':<34} | {b_whole.subsequent_prompt_tokens:>12} tok | {b_grep.subsequent_prompt_tokens:>12} tok | {r.subsequent_prompt_tokens:>12} tok | {r.subsequent_prompt_tokens - b_grep.subsequent_prompt_tokens:>+8} tok | {r.subsequent_prompt_tokens - b_whole.subsequent_prompt_tokens:>+8} tok",
-        f" {'Total Prompt Tokens':<34} | {b_whole.total_prompt_tokens:>12} tok | {b_grep.total_prompt_tokens:>12} tok | {r.total_prompt_tokens:>12} tok | {r.total_prompt_tokens - b_grep.total_prompt_tokens:>+8} tok | {r.total_prompt_tokens - b_whole.total_prompt_tokens:>+8} tok",
-        f" {'Visible Output (Tool Calls/Text)':<34} | {b_whole.visible_completion_tokens:>12} tok | {b_grep.visible_completion_tokens:>12} tok | {r.visible_completion_tokens:>12} tok | {vis_grep_savings:>7.1f}% red | {vis_whole_savings:>7.1f}% red",
-        f" {'Thinking / Reasoning Tokens':<34} | {b_whole.reasoning_tokens:>12} tok | {b_grep.reasoning_tokens:>12} tok | {r.reasoning_tokens:>12} tok | {reasoning_grep_savings:>7.1f}% red | {reasoning_whole_savings:>7.1f}% red",
-        f" {'Total Completion Tokens':<34} | {b_whole.total_completion_tokens:>12} tok | {b_grep.total_completion_tokens:>12} tok | {r.total_completion_tokens:>12} tok | {comp_grep_savings:>7.1f}% red | {comp_whole_savings:>7.1f}% red",
-        f" {'Total Trajectory Tokens':<34} | {b_whole.total_tokens:>12} tok | {b_grep.total_tokens:>12} tok | {r.total_tokens:>12} tok | {grep_savings_pct:>7.1f}% red | {whole_savings_pct:>7.1f}% red",
-        f" {'Conversational Turns':<34} | {b_whole.turns:>16} | {b_grep.turns:>16} | {r.turns:>16} | {r.turns - b_grep.turns:>+6} turns | {r.turns - b_whole.turns:>+6} turns",
-        f" {'Cognitive Ratio (Thinking/Output)':<34} | {b_whole.cognitive_ratio:>16.2f} | {b_grep.cognitive_ratio:>16.2f} | {r.cognitive_ratio:>16.2f} | {r.cognitive_ratio - b_grep.cognitive_ratio:>+8.2f} | {r.cognitive_ratio - b_whole.cognitive_ratio:>+8.2f}",
-        f" {'Wall Clock Latency':<34} | {b_whole.wall_clock_seconds * 1000:>13.1f} ms | {b_grep.wall_clock_seconds * 1000:>13.1f} ms | {r.wall_clock_seconds * 1000:>13.1f} ms | {(b_grep.wall_clock_seconds - r.wall_clock_seconds) * 1000:>+7.1f} ms | {(b_whole.wall_clock_seconds - r.wall_clock_seconds) * 1000:>+7.1f} ms",
-        f" {'Mutation / Output Verified':<34} | {('PASS' if b_whole.verified else 'FAIL'):>16} | {('PASS' if b_grep.verified else 'FAIL'):>16} | {('PASS' if r.verified else 'FAIL'):>16} | {'Deterministic':<10} | {'Deterministic':<10}",
-        f"========================================================================================================================",
+        f"==========================================================================================================================================",
+        f" {'Operational Vector':<34} | {'Whole-File Base':<17} | {grep_col_header:<17} | {'Strict Grep':<17} | {'Rowlite (MCP)':<17} | {'vs Strict':<10}",
+        f"-----------------------------------+-------------------+-------------------+-------------------+-------------------+-----------",
+        f" {'Turn 1 Prompt (Schema Tax)':<34} | {b_whole.turn1_prompt_tokens:>11} tok | {b_grep.turn1_prompt_tokens:>11} tok | {b_strict_grep.turn1_prompt_tokens:>11} tok | {r.turn1_prompt_tokens:>11} tok | {r.turn1_prompt_tokens - b_strict_grep.turn1_prompt_tokens:>+7} tok",
+        f" {'Subsequent Context Ingestion':<34} | {b_whole.subsequent_prompt_tokens:>11} tok | {b_grep.subsequent_prompt_tokens:>11} tok | {b_strict_grep.subsequent_prompt_tokens:>11} tok | {r.subsequent_prompt_tokens:>11} tok | {r.subsequent_prompt_tokens - b_strict_grep.subsequent_prompt_tokens:>+7} tok",
+        f" {'Total Prompt Tokens':<34} | {b_whole.total_prompt_tokens:>11} tok | {b_grep.total_prompt_tokens:>11} tok | {b_strict_grep.total_prompt_tokens:>11} tok | {r.total_prompt_tokens:>11} tok | {r.total_prompt_tokens - b_strict_grep.total_prompt_tokens:>+7} tok",
+        f" {'Visible Output (Tool Calls/Text)':<34} | {b_whole.visible_completion_tokens:>11} tok | {b_grep.visible_completion_tokens:>11} tok | {b_strict_grep.visible_completion_tokens:>11} tok | {r.visible_completion_tokens:>11} tok | {r.visible_completion_tokens - b_strict_grep.visible_completion_tokens:>+7} tok",
+        f" {'Thinking / Reasoning Tokens':<34} | {b_whole.reasoning_tokens:>11} tok | {b_grep.reasoning_tokens:>11} tok | {b_strict_grep.reasoning_tokens:>11} tok | {r.reasoning_tokens:>11} tok | {r.reasoning_tokens - b_strict_grep.reasoning_tokens:>+7} tok",
+        f" {'Total Completion Tokens':<34} | {b_whole.total_completion_tokens:>11} tok | {b_grep.total_completion_tokens:>11} tok | {b_strict_grep.total_completion_tokens:>11} tok | {r.total_completion_tokens:>11} tok | {r.total_completion_tokens - b_strict_grep.total_completion_tokens:>+7} tok",
+        f" {'Total Trajectory Tokens':<34} | {b_whole.total_tokens:>11} tok | {b_grep.total_tokens:>11} tok | {b_strict_grep.total_tokens:>11} tok | {r.total_tokens:>11} tok | {strict_savings_pct:>6.1f}% red",
+        f" {'Savings vs Whole / Grep+Fallback':<34} | {whole_savings_pct:>13.1f}% | {grep_savings_pct:>13.1f}% | {'—':>15} | {'—':>15} | {'—':>9}",
+        f" {'Conversational Turns':<34} | {b_whole.turns:>15} | {b_grep.turns:>15} | {b_strict_grep.turns:>15} | {r.turns:>15} | {r.turns - b_strict_grep.turns:>+6} trn",
+        f" {'Cognitive Ratio (Thinking/Output)':<34} | {b_whole.cognitive_ratio:>15.2f} | {b_grep.cognitive_ratio:>15.2f} | {b_strict_grep.cognitive_ratio:>15.2f} | {r.cognitive_ratio:>15.2f} | {r.cognitive_ratio - b_strict_grep.cognitive_ratio:>+8.2f}",
+        f" {'Wall Clock Latency':<34} | {b_whole.wall_clock_seconds * 1000:>12.1f} ms | {b_grep.wall_clock_seconds * 1000:>12.1f} ms | {b_strict_grep.wall_clock_seconds * 1000:>12.1f} ms | {r.wall_clock_seconds * 1000:>12.1f} ms | {(b_strict_grep.wall_clock_seconds - r.wall_clock_seconds) * 1000:>+6.1f} ms",
+        f" {'Mutation / Output Verified':<34} | {('PASS' if b_whole.verified else 'FAIL'):>15} | {('PASS' if b_grep.verified else 'FAIL'):>15} | {('PASS' if b_strict_grep.verified else 'FAIL'):>15} | {('PASS' if r.verified else 'FAIL'):>15} | {'Check':<9}",
+        f"==========================================================================================================================================",
     ]
     return "\n".join(lines)
 
 
-def format_turn_breakdown(b_whole: RunTelemetry, b_grep: RunTelemetry, r: RunTelemetry) -> str:
+def format_turn_breakdown(b_whole: RunTelemetry, b_grep: RunTelemetry, b_strict_grep: RunTelemetry, r: RunTelemetry) -> str:
     lines = [
         f"\n--- TURN-BY-TURN TELEMETRY TRACE ({r.num_rows} rows) ---",
-        f"\n[Baseline 1 - Whole-File Read/Write]",
+        f"\n[Arm 1 - Whole-File Read/Write]",
         f" {'Turn':<5} | {'Prompt':<10} | {'Output':<10} | {'Thinking':<10} | {'Tools Called':<25} | {'Tool Bytes':<12} | {'Latency':<10}",
         f"-------+------------+------------+------------+---------------------------+--------------+----------",
     ]
@@ -236,7 +277,7 @@ def format_turn_breakdown(b_whole: RunTelemetry, b_grep: RunTelemetry, r: RunTel
         )
 
     lines.extend([
-        f"\n[Baseline 2 - Targeted Grep & Replace]",
+        f"\n[Arm 2 - Targeted Grep & Replace (with read_file fallback)]",
         f" {'Turn':<5} | {'Prompt':<10} | {'Output':<10} | {'Thinking':<10} | {'Tools Called':<25} | {'Tool Bytes':<12} | {'Latency':<10}",
         f"-------+------------+------------+------------+---------------------------+--------------+----------",
     ])
@@ -247,7 +288,18 @@ def format_turn_breakdown(b_whole: RunTelemetry, b_grep: RunTelemetry, r: RunTel
         )
 
     lines.extend([
-        f"\n[Arm 3 - Rowlite Native MCP Server]",
+        f"\n[Arm 3 - Strict Grep & Replace Only]",
+        f" {'Turn':<5} | {'Prompt':<10} | {'Output':<10} | {'Thinking':<10} | {'Tools Called':<25} | {'Tool Bytes':<12} | {'Latency':<10}",
+        f"-------+------------+------------+------------+---------------------------+--------------+----------",
+    ])
+    for tr in b_strict_grep.turn_records:
+        tools_str = ", ".join(tr.tool_calls) if tr.tool_calls else "(none)"
+        lines.append(
+            f" {tr.turn_number:<5} | {tr.prompt_tokens:>10} | {tr.completion_tokens:>10} | {tr.reasoning_tokens:>10} | {tools_str:<25} | {tr.tool_results_bytes:>10} B | {tr.latency_ms:>7.1f} ms"
+        )
+
+    lines.extend([
+        f"\n[Arm 4 - Rowlite Native MCP Server]",
         f" {'Turn':<5} | {'Prompt':<10} | {'Output':<10} | {'Thinking':<10} | {'Tools Called':<25} | {'Tool Bytes':<12} | {'Latency':<10}",
         f"-------+------------+------------+------------+---------------------------+--------------+----------",
     ])
@@ -262,7 +314,7 @@ def format_turn_breakdown(b_whole: RunTelemetry, b_grep: RunTelemetry, r: RunTel
 def format_snapshot_markdown(
     timestamp_str: str,
     model_name: str,
-    results_list: List[Tuple[Scenario, RunTelemetry, RunTelemetry, RunTelemetry]],
+    results_list: List[Tuple[Scenario, RunTelemetry, RunTelemetry, RunTelemetry, RunTelemetry]],
     audit_findings: List[AuditFinding],
     schema_data: Optional[Dict[str, Any]] = None,
 ) -> str:
@@ -272,39 +324,48 @@ def format_snapshot_markdown(
         f"- **Milestone**: Multi-Scenario Token Efficiency & Inefficiency Regression Guard",
         f"- **Model / Engine**: `{model_name}`",
         f"- **Canonical Dataset**: `internal/core/testdata/large_table_10k.md` (Extracted via `rowlite list`)",
-        f"- **Methodology**: 3-Arm Controlled Ablation (Identical Prompts: Whole-File vs Grep-Replace vs Rowlite MCP)",
+        f"- **Methodology**: 4-Arm Controlled Ablation (Whole-File vs Grep+Fallback vs Strict Grep vs Rowlite MCP)",
         "",
         "---",
         "",
         "## 1. Multi-Scenario Benchmark Results",
         "",
-        "| Scenario | Rows | Turns (Whole / Grep / MCP) | Whole-File Total | Grep-Replace Total | Rowlite MCP Total | Savings vs Whole | Savings vs Grep | Verification |",
-        "| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |",
+        "| Scenario | Rows | Turns (W / G / SG / M) | Whole-File | Grep+Fallback | Strict Grep | Rowlite MCP | vs Whole | vs Grep+Fallback | vs Strict Grep | Verification |",
+        "| :--- | :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :--- |",
     ]
 
-    for sc, b_whole, b_grep, r in results_list:
+    for sc, b_whole, b_grep, b_strict, r in results_list:
         savings_whole = ((b_whole.total_tokens - r.total_tokens) / b_whole.total_tokens * 100) if b_whole.total_tokens > 0 else 0
         savings_grep = ((b_grep.total_tokens - r.total_tokens) / b_grep.total_tokens * 100) if b_grep.total_tokens > 0 else 0
+        savings_strict = ((b_strict.total_tokens - r.total_tokens) / b_strict.total_tokens * 100) if b_strict.total_tokens > 0 else 0
         whole_total_str = f"{b_whole.total_tokens:,}" if b_whole.verified else f"{b_whole.total_tokens:,}*"
-        if b_whole.verified and b_grep.verified and r.verified:
+        grep_note = "" if _used_grep_search(b_grep) else "†"
+        if b_whole.verified and b_grep.verified and b_strict.verified and r.verified:
             v_status = "All PASS"
-        elif not b_whole.verified and b_grep.verified and r.verified:
-            v_status = "Whole OOM / Grep+MCP PASS"
         else:
-            v_status = f"W:{'PASS' if b_whole.verified else 'FAIL'} G:{'PASS' if b_grep.verified else 'FAIL'} M:{'PASS' if r.verified else 'FAIL'}"
-        
+            v_status = (
+                f"W:{'PASS' if b_whole.verified else 'FAIL'} "
+                f"G:{'PASS' if b_grep.verified else 'FAIL'} "
+                f"SG:{'PASS' if b_strict.verified else 'FAIL'} "
+                f"M:{'PASS' if r.verified else 'FAIL'}"
+            )
+
         md.append(
-            f"| **{sc.name}** | {r.num_rows} | **{b_whole.turns} / {b_grep.turns} / {r.turns}** | {whole_total_str} | {b_grep.total_tokens:,} | {r.total_tokens:,} | **{savings_whole:.1f}%** | **{savings_grep:.1f}%** | {v_status} |"
+            f"| **{sc.name}** | {r.num_rows} | **{b_whole.turns} / {b_grep.turns} / {b_strict.turns} / {r.turns}** | {whole_total_str} | {b_grep.total_tokens:,}{grep_note} | {b_strict.total_tokens:,} | {r.total_tokens:,} | **{savings_whole:.1f}%** | **{savings_grep:.1f}%** | **{savings_strict:.1f}%** | {v_status} |"
         )
 
     has_aborted_whole = any(
         not b_whole.verified or "OOM" in b_whole.final_output or "*" in str(b_whole.total_tokens)
-        for _, b_whole, _, _ in results_list
+        for _, b_whole, _, _, _ in results_list
     )
-    if has_aborted_whole:
+    has_unused_grep = any(not _used_grep_search(b_grep) for _, _, b_grep, _, _ in results_list)
+    if has_aborted_whole or has_unused_grep:
         md.append("")
         md.append("> [!NOTE]")
-        md.append("> `*` Indicates Whole-File Baseline aborted during table rewrite due to inference server GPU decode KV-cache Out-Of-Memory (OOM).")
+        if has_aborted_whole:
+            md.append("> `*` Indicates Whole-File Baseline aborted during table rewrite due to inference server GPU decode KV-cache Out-Of-Memory (OOM).")
+        if has_unused_grep:
+            md.append("> `†` Indicates Grep+Fallback arm did not invoke `grep_search` (model chose `read_file` instead by its own tool selection).")
 
     if schema_data:
         tot_tok = schema_data["total_tokens"]
@@ -337,11 +398,12 @@ def format_snapshot_markdown(
         "",
     ])
 
-    for sc, b_whole, b_grep, r in results_list:
+    for sc, b_whole, b_grep, b_strict, r in results_list:
+        grep_status = "used `grep_search`" if _used_grep_search(b_grep) else "skipped `grep_search`, used `read_file`"
         md.extend([
             f"### Scenario: {sc.name} ({r.num_rows} rows)",
             "",
-            f"- **Roundtrips**: Whole-File = `{b_whole.turns} turns` | Grep-Replace = `{b_grep.turns} turns` | Rowlite MCP = `{r.turns} turns`",
+            f"- **Roundtrips**: Whole-File = `{b_whole.turns} turns` | Grep+Fallback = `{b_grep.turns} turns` ({grep_status}) | Strict Grep = `{b_strict.turns} turns` | Rowlite MCP = `{r.turns} turns`",
             f"- **User Prompt**: `{sc.user_prompt}`",
             "",
             "#### Baseline Arm 1: Whole-File Filesystem Tools (`read_file`, `write_file`)",
@@ -368,7 +430,19 @@ def format_snapshot_markdown(
 
         md.extend([
             "",
-            "#### Rowlite Arm 3: Native MCP Server (`rowlite_update`, `rowlite_append`, etc.)",
+            "#### Baseline Arm 3: Strict Grep & Replace Only (`grep_search`, `replace_file_content`)",
+            "| Turn | Prompt Tokens | Output Tokens | Thinking Tokens | Tools Called | Tool Result Bytes | Latency |",
+            "| :--- | :--- | :--- | :--- | :--- | :--- | :--- |",
+        ])
+        for tr in b_strict.turn_records:
+            tools_str = ", ".join(f"`{t}`" for t in tr.tool_calls) if tr.tool_calls else "*(none)*"
+            md.append(
+                f"| {tr.turn_number} | {tr.prompt_tokens:,} | {tr.completion_tokens:,} | {tr.reasoning_tokens:,} | {tools_str} | {tr.tool_results_bytes:,} B | {tr.latency_ms:.1f} ms |"
+            )
+
+        md.extend([
+            "",
+            "#### Rowlite Arm 4: Native MCP Server (`rowlite_update`, `rowlite_append`, etc.)",
             "| Turn | Prompt Tokens | Output Tokens | Thinking Tokens | Tools Called | Tool Result Bytes | Latency |",
             "| :--- | :--- | :--- | :--- | :--- | :--- | :--- |",
         ])
@@ -402,7 +476,7 @@ def format_snapshot_markdown(
 
 def save_benchmark_snapshot(
     model_name: str,
-    results_list: List[Tuple[Scenario, RunTelemetry, RunTelemetry, RunTelemetry]],
+    results_list: List[Tuple[Scenario, RunTelemetry, RunTelemetry, RunTelemetry, RunTelemetry]],
     audit_findings: List[AuditFinding],
     schema_data: Optional[Dict[str, Any]] = None,
 ) -> str:
@@ -432,11 +506,13 @@ def save_benchmark_snapshot(
                 "num_rows": r.num_rows,
                 "baseline_whole": bw.to_dict(),
                 "baseline_grep": bg.to_dict(),
+                "baseline_strict_grep": bsg.to_dict(),
                 "rowlite": r.to_dict(),
                 "savings_vs_whole_pct": ((bw.total_tokens - r.total_tokens) / bw.total_tokens * 100) if bw.total_tokens > 0 else 0,
                 "savings_vs_grep_pct": ((bg.total_tokens - r.total_tokens) / bg.total_tokens * 100) if bg.total_tokens > 0 else 0,
+                "savings_vs_strict_grep_pct": ((bsg.total_tokens - r.total_tokens) / bsg.total_tokens * 100) if bsg.total_tokens > 0 else 0,
             }
-            for sc, bw, bg, r in results_list
+            for sc, bw, bg, bsg, r in results_list
         ],
         "schema_data": schema_data,
     }
@@ -461,14 +537,18 @@ def save_benchmark_snapshot(
             readme_content = f.read()
 
         max_savings_whole = max(
-            [((bw.total_tokens - r.total_tokens) / bw.total_tokens * 100) if bw.total_tokens > 0 else 0 for _, bw, bg, r in results_list]
+            [((bw.total_tokens - r.total_tokens) / bw.total_tokens * 100) if bw.total_tokens > 0 else 0 for _, bw, bg, bsg, r in results_list]
             + [0]
         )
         max_savings_grep = max(
-            [((bg.total_tokens - r.total_tokens) / bg.total_tokens * 100) if bg.total_tokens > 0 else 0 for _, bw, bg, r in results_list]
+            [((bg.total_tokens - r.total_tokens) / bg.total_tokens * 100) if bg.total_tokens > 0 else 0 for _, bw, bg, bsg, r in results_list]
             + [0]
         )
-        new_row = f"| **{timestamp_human}** | [LLM Token Efficiency Snapshot]({snapshot_filename}) | `{model_name}` | {len(results_list)} scenarios | Up to {max_savings_whole:.1f}% vs whole-file, {max_savings_grep:.1f}% vs grep-replace across {results_list[0][3].num_rows if results_list else 50} rows. |\n"
+        max_savings_strict = max(
+            [((bsg.total_tokens - r.total_tokens) / bsg.total_tokens * 100) if bsg.total_tokens > 0 else 0 for _, bw, bg, bsg, r in results_list]
+            + [0]
+        )
+        new_row = f"| **{timestamp_human}** | [LLM Token Efficiency Snapshot]({snapshot_filename}) | `{model_name}` | {len(results_list)} scenarios | Up to {max_savings_whole:.1f}% vs whole-file, {max_savings_grep:.1f}% vs grep+fallback, {max_savings_strict:.1f}% vs strict grep across {results_list[0][4].num_rows if results_list else 50} rows. |\n"
 
         target_marker = "<!-- TOKEN_BENCHMARKS_TABLE -->"
         if target_marker in readme_content:
@@ -523,7 +603,7 @@ def main():
     print(f" Scenarios: {[s.id for s in selected_scenarios]} | Rows: {row_sizes}")
     print(f"==========================================================================================")
 
-    all_results: List[Tuple[Scenario, RunTelemetry, RunTelemetry, RunTelemetry]] = []
+    all_results: List[Tuple[Scenario, RunTelemetry, RunTelemetry, RunTelemetry, RunTelemetry]] = []
     all_audit_findings: List[AuditFinding] = []
 
     # Historical comparison data if provided
@@ -542,7 +622,7 @@ def main():
 
     for sc in selected_scenarios:
         for size in row_sizes:
-            bw, bg, r = run_benchmark_run(
+            bw, bg, bsg, r = run_benchmark_run(
                 scenario=sc,
                 num_rows=size,
                 model=args.model,
@@ -551,10 +631,10 @@ def main():
                 api_base=args.api_base,
                 api_key=args.api_key,
             )
-            all_results.append((sc, bw, bg, r))
-            print(format_comparison_table(bw, bg, r, sc.name))
+            all_results.append((sc, bw, bg, bsg, r))
+            print(format_comparison_table(bw, bg, bsg, r, sc.name))
             if args.verbose_turns:
-                print(format_turn_breakdown(bw, bg, r))
+                print(format_turn_breakdown(bw, bg, bsg, r))
 
             # Audit against current baselines
             findings = RegressionAuditor.audit_single_run(r, bw)
@@ -581,14 +661,17 @@ def main():
             "benchmarks": [
                 {
                     "scenario": sc.id,
+                    "scenario_name": sc.name,
                     "num_rows": r.num_rows,
                     "baseline_whole": bw.to_dict(),
                     "baseline_grep": bg.to_dict(),
+                    "baseline_strict_grep": bsg.to_dict(),
                     "rowlite": r.to_dict(),
                     "savings_vs_whole_pct": ((bw.total_tokens - r.total_tokens) / bw.total_tokens * 100) if bw.total_tokens > 0 else 0,
                     "savings_vs_grep_pct": ((bg.total_tokens - r.total_tokens) / bg.total_tokens * 100) if bg.total_tokens > 0 else 0,
+                    "savings_vs_strict_grep_pct": ((bsg.total_tokens - r.total_tokens) / bsg.total_tokens * 100) if bsg.total_tokens > 0 else 0,
                 }
-                for sc, bw, bg, r in all_results
+                for sc, bw, bg, bsg, r in all_results
             ],
             "audit_findings": [
                 {"severity": f.severity.value, "rule": f.rule, "message": f.message, "detail": f.delta_detail}

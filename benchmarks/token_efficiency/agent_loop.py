@@ -50,7 +50,7 @@ SCENARIOS: Dict[str, Scenario] = {
             "Fulfill the user request accurately using the available tools. "
             "When finished, respond with a concise confirmation."
         ),
-        user_prompt="In 'table.md', update the 'Status State' of Task ID 2 from 'pending' to 'active'.",
+        user_prompt="In 'table.md', set the 'Status State' of Task ID 2 to 'active'.",
         verify_fn=lambda path: verify_point_update(path, task_id="2", expected_status="active"),
     ),
     "batch_update": Scenario(
@@ -214,6 +214,11 @@ GREP_REPLACE_TOOLS = [
     },
 ]
 
+STRICT_GREP_REPLACE_TOOLS = [
+    t for t in GREP_REPLACE_TOOLS
+    if t["function"]["name"] in ("grep_search", "replace_file_content")
+]
+
 
 def handle_grep_replace_tool(name: str, args: Dict[str, Any]) -> str:
     path = args.get("path") or args.get("file") or args.get("filename") or args.get("argument_name") or ""
@@ -230,13 +235,19 @@ def handle_grep_replace_tool(name: str, args: Dict[str, Any]) -> str:
             with open(path, "r", encoding="utf-8") as f:
                 lines = f.readlines()
             results = []
-            pattern = re.compile(re.escape(query), re.IGNORECASE)
+            try:
+                pattern = re.compile(query, re.IGNORECASE)
+            except re.error:
+                pattern = re.compile(re.escape(query), re.IGNORECASE)
             for idx, line in enumerate(lines, start=1):
-                if pattern.search(line):
-                    results.append(f"Line {idx}: {line.rstrip()}")
+                clean_line = line.rstrip("\r\n")
+                if pattern.search(clean_line):
+                    results.append(f"Line {idx}: {clean_line}")
             if not results:
                 return f"No matches found for '{query}' in '{path}'."
-            return "\n".join(results[:50])
+            if len(results) > 50:
+                return "\n".join(results[:50]) + f"\n... ({len(results) - 50} more matches truncated)"
+            return "\n".join(results)
         except Exception as e:
             return f"Error executing grep_search: {e}"
 
@@ -327,7 +338,7 @@ async def execute_ollama_native_loop(
     tool_dispatcher: Callable[[str, Dict[str, Any]], Any],
     condition_name: str,
     num_rows: int,
-    max_turns: int = 6,
+    max_turns: int = 10,
 ) -> RunTelemetry:
     """
     Executes native persistent multi-turn agent loop directly against Ollama's HTTP daemon.
@@ -476,7 +487,7 @@ async def execute_openai_native_loop(
     num_rows: int,
     api_base: Optional[str] = None,
     api_key: Optional[str] = None,
-    max_turns: int = 6,
+    max_turns: int = 10,
 ) -> RunTelemetry:
     """
     Executes native persistent multi-turn agent loop against an OpenAI-compatible HTTP endpoint
@@ -716,7 +727,7 @@ async def execute_live_agent_loop(
     num_rows: int,
     api_base: Optional[str] = None,
     api_key: Optional[str] = None,
-    max_turns: int = 6,
+    max_turns: int = 10,
 ) -> RunTelemetry:
     """
     Executes live multi-turn agent loop via native Ollama client or native OpenAI-compatible client.
@@ -1308,6 +1319,363 @@ def execute_simulated_agent_loop(
             )
 
             # Turn 2: Present results
+            t2_start = time.perf_counter()
+            messages_t2 = list(messages_t1)
+            messages_t2.append({"role": "assistant", "tool_calls": [{"id": "call_1", "type": "function", "function": tc1_call}]})
+            messages_t2.append({"role": "tool", "tool_call_id": "call_1", "name": "grep_search", "content": grep_res})
+            t2_prompt = token_counter.count_messages_tokens(messages_t2, tools)
+
+            final_msg = "Found 3 tasks in Security & Auth: Task 4 (Resolve memory leak), Task 11 (Special Tag #11), Task 18 (Resolve memory leak)."
+            t2_comp = token_counter.count_tokens(final_msg)
+            t2_reasoning = 60
+            t2_lat = (time.perf_counter() - t2_start) * 1000
+
+            turn_records.append(
+                TurnRecord(
+                    turn_number=2,
+                    prompt_tokens=t2_prompt,
+                    completion_tokens=t2_comp,
+                    reasoning_tokens=t2_reasoning,
+                    cached_tokens=0,
+                    total_tokens=t2_prompt + t2_comp + t2_reasoning,
+                    tool_calls=[],
+                    tool_results_bytes=0,
+                    latency_ms=t2_lat,
+                )
+            )
+            turns = 2
+            final_output = final_msg
+
+    elif condition_name == "baseline_strict_grep":
+        # Arm 3: Strict Grep & Replace Only (no read_file / write_file fallback)
+        t1_start = time.perf_counter()
+        messages_t1 = [
+            {"role": "system", "content": scenario.system_prompt},
+            {"role": "user", "content": scenario.user_prompt},
+        ]
+        t1_prompt = token_counter.count_messages_tokens(messages_t1, tools)
+
+        if sc_id == "point_update":
+            tc1_call = {"name": "grep_search", "arguments": json.dumps({"path": "table.md", "query": "| 2 |"})}
+            t1_comp = token_counter.count_tokens(json.dumps(tc1_call)) + 8
+            t1_reasoning = 40
+            grep_res = handle_grep_replace_tool("grep_search", {"path": "table.md", "query": "| 2 |"})
+            t1_bytes = len(grep_res.encode("utf-8"))
+            t1_lat = (time.perf_counter() - t1_start) * 1000
+
+            turn_records.append(
+                TurnRecord(
+                    turn_number=1,
+                    prompt_tokens=t1_prompt,
+                    completion_tokens=t1_comp,
+                    reasoning_tokens=t1_reasoning,
+                    cached_tokens=0,
+                    total_tokens=t1_prompt + t1_comp + t1_reasoning,
+                    tool_calls=["grep_search"],
+                    tool_results_bytes=t1_bytes,
+                    latency_ms=t1_lat,
+                )
+            )
+
+            # Turn 2: replace_file_content
+            t2_start = time.perf_counter()
+            messages_t2 = list(messages_t1)
+            messages_t2.append({"role": "assistant", "tool_calls": [{"id": "call_1", "type": "function", "function": tc1_call}]})
+            messages_t2.append({"role": "tool", "tool_call_id": "call_1", "name": "grep_search", "content": grep_res})
+            t2_prompt = token_counter.count_messages_tokens(messages_t2, tools)
+
+            target_line = ""
+            for gl in grep_res.splitlines():
+                if "| 2 |" in gl:
+                    target_line = gl.split(":", 1)[1].strip() if ":" in gl else gl.strip()
+                    break
+            matched_line = target_line if target_line else (grep_res.splitlines()[0].split(":", 1)[1].strip() if grep_res else "")
+            replaced_line = matched_line.replace("pending", "active")
+            tc2_call = {
+                "name": "replace_file_content",
+                "arguments": json.dumps({
+                    "path": "table.md",
+                    "target_content": matched_line,
+                    "replacement_content": replaced_line,
+                }),
+            }
+            t2_comp = token_counter.count_tokens(json.dumps(tc2_call)) + 8
+            t2_reasoning = 45
+            replace_res = handle_grep_replace_tool("replace_file_content", {
+                "path": "table.md",
+                "target_content": matched_line,
+                "replacement_content": replaced_line,
+            })
+            t2_bytes = len(replace_res.encode("utf-8"))
+            t2_lat = (time.perf_counter() - t2_start) * 1000
+
+            turn_records.append(
+                TurnRecord(
+                    turn_number=2,
+                    prompt_tokens=t2_prompt,
+                    completion_tokens=t2_comp,
+                    reasoning_tokens=t2_reasoning,
+                    cached_tokens=0,
+                    total_tokens=t2_prompt + t2_comp + t2_reasoning,
+                    tool_calls=["replace_file_content"],
+                    tool_results_bytes=t2_bytes,
+                    latency_ms=t2_lat,
+                )
+            )
+
+            # Turn 3: Confirmation
+            t3_start = time.perf_counter()
+            messages_t3 = list(messages_t2)
+            messages_t3.append({"role": "assistant", "tool_calls": [{"id": "call_2", "type": "function", "function": tc2_call}]})
+            messages_t3.append({"role": "tool", "tool_call_id": "call_2", "name": "replace_file_content", "content": replace_res})
+            t3_prompt = token_counter.count_messages_tokens(messages_t3, tools)
+            final_msg = "Task ID 2 Status State updated to active."
+            t3_comp = token_counter.count_tokens(final_msg)
+            t3_reasoning = 20
+            t3_lat = (time.perf_counter() - t3_start) * 1000
+
+            turn_records.append(
+                TurnRecord(
+                    turn_number=3,
+                    prompt_tokens=t3_prompt,
+                    completion_tokens=t3_comp,
+                    reasoning_tokens=t3_reasoning,
+                    cached_tokens=0,
+                    total_tokens=t3_prompt + t3_comp + t3_reasoning,
+                    tool_calls=[],
+                    tool_results_bytes=0,
+                    latency_ms=t3_lat,
+                )
+            )
+            turns = 3
+            final_output = final_msg
+
+        elif sc_id == "batch_update":
+            tc1_call = {"name": "grep_search", "arguments": json.dumps({"path": "table.md", "query": "high"})}
+            t1_comp = token_counter.count_tokens(json.dumps(tc1_call)) + 8
+            t1_reasoning = 50
+            grep_res = handle_grep_replace_tool("grep_search", {"path": "table.md", "query": "high"})
+            t1_bytes = len(grep_res.encode("utf-8"))
+            t1_lat = (time.perf_counter() - t1_start) * 1000
+
+            turn_records.append(
+                TurnRecord(
+                    turn_number=1,
+                    prompt_tokens=t1_prompt,
+                    completion_tokens=t1_comp,
+                    reasoning_tokens=t1_reasoning,
+                    cached_tokens=0,
+                    total_tokens=t1_prompt + t1_comp + t1_reasoning,
+                    tool_calls=["grep_search"],
+                    tool_results_bytes=t1_bytes,
+                    latency_ms=t1_lat,
+                )
+            )
+
+            # Turn 2: Parallel replace_file_content calls on each matched line
+            t2_start = time.perf_counter()
+            messages_t2 = list(messages_t1)
+            messages_t2.append({"role": "assistant", "tool_calls": [{"id": "call_1", "type": "function", "function": tc1_call}]})
+            messages_t2.append({"role": "tool", "tool_call_id": "call_1", "name": "grep_search", "content": grep_res})
+            t2_prompt = token_counter.count_messages_tokens(messages_t2, tools)
+
+            replace_calls = []
+            replace_call_names = []
+            t2_bytes = 0
+            t2_comp = 0
+            last_res = ""
+            for gl in grep_res.splitlines():
+                if not gl.startswith("Line "):
+                    continue
+                line_text = gl.split(":", 1)[1].strip()
+                parts = [c.strip() for c in line_text.strip("|").split("|")]
+                if len(parts) >= 7 and parts[3] == "high" and parts[4] != "in_progress":
+                    new_parts = list(parts)
+                    new_parts[4] = "in_progress"
+                    # Preserve spacing by targeting the specific status cell or whole line
+                    replaced_line = re.sub(r"(\|\s*high\s*\|\s*)[^|]+(\|)", r"\1in_progress \2", line_text, count=1)
+                    if replaced_line == line_text:
+                        replaced_line = "| " + " | ".join(new_parts) + " |"
+                    args_dict = {
+                        "path": "table.md",
+                        "target_content": line_text,
+                        "replacement_content": replaced_line,
+                    }
+                    tc_item = {"name": "replace_file_content", "arguments": json.dumps(args_dict)}
+                    replace_calls.append(tc_item)
+                    replace_call_names.append("replace_file_content")
+                    t2_comp += token_counter.count_tokens(json.dumps(tc_item)) + 8
+                    last_res = handle_grep_replace_tool("replace_file_content", args_dict)
+                    t2_bytes += len(last_res.encode("utf-8"))
+
+            t2_reasoning = 100 + min(400, len(replace_calls) * 18)
+            t2_lat = (time.perf_counter() - t2_start) * 1000
+
+            turn_records.append(
+                TurnRecord(
+                    turn_number=2,
+                    prompt_tokens=t2_prompt,
+                    completion_tokens=t2_comp,
+                    reasoning_tokens=t2_reasoning,
+                    cached_tokens=0,
+                    total_tokens=t2_prompt + t2_comp + t2_reasoning,
+                    tool_calls=replace_call_names,
+                    tool_results_bytes=t2_bytes,
+                    latency_ms=t2_lat,
+                )
+            )
+
+            # Turn 3: Confirmation
+            t3_start = time.perf_counter()
+            messages_t3 = list(messages_t2)
+            messages_t3.append({
+                "role": "assistant",
+                "tool_calls": [
+                    {"id": f"call_r_{idx}", "type": "function", "function": rc}
+                    for idx, rc in enumerate(replace_calls)
+                ],
+            })
+            for idx in range(len(replace_calls)):
+                messages_t3.append({"role": "tool", "tool_call_id": f"call_r_{idx}", "name": "replace_file_content", "content": last_res})
+            t3_prompt = token_counter.count_messages_tokens(messages_t3, tools)
+            final_msg = "All high priority tasks set to in_progress."
+            t3_comp = token_counter.count_tokens(final_msg)
+            t3_reasoning = 25
+            t3_lat = (time.perf_counter() - t3_start) * 1000
+
+            turn_records.append(
+                TurnRecord(
+                    turn_number=3,
+                    prompt_tokens=t3_prompt,
+                    completion_tokens=t3_comp,
+                    reasoning_tokens=t3_reasoning,
+                    cached_tokens=0,
+                    total_tokens=t3_prompt + t3_comp + t3_reasoning,
+                    tool_calls=[],
+                    tool_results_bytes=0,
+                    latency_ms=t3_lat,
+                )
+            )
+            turns = 3
+            final_output = final_msg
+
+        elif sc_id == "append":
+            tc1_call = {"name": "grep_search", "arguments": json.dumps({"path": "table.md", "query": f"| {num_rows} |"})}
+            t1_comp = token_counter.count_tokens(json.dumps(tc1_call)) + 8
+            t1_reasoning = 45
+            grep_res = handle_grep_replace_tool("grep_search", {"path": "table.md", "query": f"| {num_rows} |"})
+            t1_bytes = len(grep_res.encode("utf-8"))
+            t1_lat = (time.perf_counter() - t1_start) * 1000
+
+            turn_records.append(
+                TurnRecord(
+                    turn_number=1,
+                    prompt_tokens=t1_prompt,
+                    completion_tokens=t1_comp,
+                    reasoning_tokens=t1_reasoning,
+                    cached_tokens=0,
+                    total_tokens=t1_prompt + t1_comp + t1_reasoning,
+                    tool_calls=["grep_search"],
+                    tool_results_bytes=t1_bytes,
+                    latency_ms=t1_lat,
+                )
+            )
+
+            # Turn 2: Replace last row with last row + appended row
+            t2_start = time.perf_counter()
+            messages_t2 = list(messages_t1)
+            messages_t2.append({"role": "assistant", "tool_calls": [{"id": "call_1", "type": "function", "function": tc1_call}]})
+            messages_t2.append({"role": "tool", "tool_call_id": "call_1", "name": "grep_search", "content": grep_res})
+            t2_prompt = token_counter.count_messages_tokens(messages_t2, tools)
+
+            last_line = ""
+            for gl in grep_res.splitlines():
+                if f"| {num_rows} |" in gl:
+                    last_line = gl.split(":", 1)[1].strip() if ":" in gl else gl.strip()
+                    break
+            next_id = num_rows + 1
+            new_row_line = f"| {next_id} | Deploy OAuth2 gateway | DevOps & CI/CD | high | active | 99 | 2026-10-05 12:00:00 |"
+            tc2_call = {
+                "name": "replace_file_content",
+                "arguments": json.dumps({
+                    "path": "table.md",
+                    "target_content": last_line,
+                    "replacement_content": f"{last_line}\n{new_row_line}",
+                }),
+            }
+            t2_comp = token_counter.count_tokens(json.dumps(tc2_call)) + 8
+            t2_reasoning = 65
+            replace_res = handle_grep_replace_tool("replace_file_content", {
+                "path": "table.md",
+                "target_content": last_line,
+                "replacement_content": f"{last_line}\n{new_row_line}",
+            })
+            t2_bytes = len(replace_res.encode("utf-8"))
+            t2_lat = (time.perf_counter() - t2_start) * 1000
+
+            turn_records.append(
+                TurnRecord(
+                    turn_number=2,
+                    prompt_tokens=t2_prompt,
+                    completion_tokens=t2_comp,
+                    reasoning_tokens=t2_reasoning,
+                    cached_tokens=0,
+                    total_tokens=t2_prompt + t2_comp + t2_reasoning,
+                    tool_calls=["replace_file_content"],
+                    tool_results_bytes=t2_bytes,
+                    latency_ms=t2_lat,
+                )
+            )
+
+            # Turn 3: Confirmation
+            t3_start = time.perf_counter()
+            messages_t3 = list(messages_t2)
+            messages_t3.append({"role": "assistant", "tool_calls": [{"id": "call_2", "type": "function", "function": tc2_call}]})
+            messages_t3.append({"role": "tool", "tool_call_id": "call_2", "name": "replace_file_content", "content": replace_res})
+            t3_prompt = token_counter.count_messages_tokens(messages_t3, tools)
+            final_msg = f"Appended new task with Task ID {next_id}."
+            t3_comp = token_counter.count_tokens(final_msg)
+            t3_reasoning = 20
+            t3_lat = (time.perf_counter() - t3_start) * 1000
+
+            turn_records.append(
+                TurnRecord(
+                    turn_number=3,
+                    prompt_tokens=t3_prompt,
+                    completion_tokens=t3_comp,
+                    reasoning_tokens=t3_reasoning,
+                    cached_tokens=0,
+                    total_tokens=t3_prompt + t3_comp + t3_reasoning,
+                    tool_calls=[],
+                    tool_results_bytes=0,
+                    latency_ms=t3_lat,
+                )
+            )
+            turns = 3
+            final_output = final_msg
+
+        else:  # query
+            tc1_call = {"name": "grep_search", "arguments": json.dumps({"path": "table.md", "query": "Security & Auth"})}
+            t1_comp = token_counter.count_tokens(json.dumps(tc1_call)) + 8
+            t1_reasoning = 40
+            grep_res = handle_grep_replace_tool("grep_search", {"path": "table.md", "query": "Security & Auth"})
+            t1_bytes = len(grep_res.encode("utf-8"))
+            t1_lat = (time.perf_counter() - t1_start) * 1000
+
+            turn_records.append(
+                TurnRecord(
+                    turn_number=1,
+                    prompt_tokens=t1_prompt,
+                    completion_tokens=t1_comp,
+                    reasoning_tokens=t1_reasoning,
+                    cached_tokens=0,
+                    total_tokens=t1_prompt + t1_comp + t1_reasoning,
+                    tool_calls=["grep_search"],
+                    tool_results_bytes=t1_bytes,
+                    latency_ms=t1_lat,
+                )
+            )
+
             t2_start = time.perf_counter()
             messages_t2 = list(messages_t1)
             messages_t2.append({"role": "assistant", "tool_calls": [{"id": "call_1", "type": "function", "function": tc1_call}]})

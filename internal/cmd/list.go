@@ -8,8 +8,8 @@ import (
 	"os"
 	"strconv"
 	"strings"
-	"unicode/utf8"
 
+	"github.com/rivo/uniseg"
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
 
@@ -54,8 +54,12 @@ type PrettyRenderer struct {
 	Alignments []string
 }
 
+func displayWidth(s string) int {
+	return uniseg.StringWidth(s)
+}
+
 func formatAlignedCell(val string, colWidth int, alignStr string) string {
-	valLen := utf8.RuneCountInString(val)
+	valLen := displayWidth(val)
 	pad := colWidth - valLen
 	if pad <= 0 {
 		return val
@@ -86,13 +90,13 @@ func (p PrettyRenderer) Render(out io.Writer, headers []string, rows [][]string)
 	// Calculate maximum display width of each column
 	colWidths := make([]int, len(headers))
 	for i, h := range headers {
-		colWidths[i] = utf8.RuneCountInString(h)
+		colWidths[i] = displayWidth(h)
 	}
 
 	for _, row := range rows {
 		for i, val := range row {
 			if i < len(colWidths) {
-				w := utf8.RuneCountInString(val)
+				w := displayWidth(val)
 				if w > colWidths[i] {
 					colWidths[i] = w
 				}
@@ -245,7 +249,35 @@ func getTerminalWidth() int {
 	return 100
 }
 
-// WrapSoft wraps text into lines of at most width runes at whitespace boundaries.
+func splitWordByDisplayWidth(word string, width int) []string {
+	var chunks []string
+	var buf strings.Builder
+	bufWidth := 0
+
+	g := uniseg.NewGraphemes(word)
+	for g.Next() {
+		cluster := g.Str()
+		cw := g.Width()
+		if bufWidth > 0 && bufWidth+cw > width {
+			chunks = append(chunks, buf.String())
+			buf.Reset()
+			bufWidth = 0
+		}
+		buf.WriteString(cluster)
+		bufWidth += cw
+		if bufWidth >= width {
+			chunks = append(chunks, buf.String())
+			buf.Reset()
+			bufWidth = 0
+		}
+	}
+	if buf.Len() > 0 {
+		chunks = append(chunks, buf.String())
+	}
+	return chunks
+}
+
+// WrapSoft wraps text into lines of at most width display columns at whitespace boundaries.
 func WrapSoft(text string, width int) []string {
 	if width <= 0 {
 		return []string{text}
@@ -270,20 +302,25 @@ func WrapSoft(text string, width int) []string {
 		currentLen := 0
 
 		for _, word := range words {
-			wLen := utf8.RuneCountInString(word)
-			if currentLen == 0 {
-				if wLen <= width {
-					currentLine.WriteString(word)
-					currentLen = wLen
-				} else {
-					runes := []rune(word)
-					for len(runes) > width {
-						result = append(result, string(runes[:width]))
-						runes = runes[width:]
-					}
-					currentLine.WriteString(string(runes))
-					currentLen = len(runes)
+			wLen := displayWidth(word)
+			if wLen > width {
+				if currentLen > 0 {
+					result = append(result, currentLine.String())
+					currentLine.Reset()
+					currentLen = 0
 				}
+				chunks := splitWordByDisplayWidth(word, width)
+				for i, chunk := range chunks {
+					if i < len(chunks)-1 {
+						result = append(result, chunk)
+					} else {
+						currentLine.WriteString(chunk)
+						currentLen = displayWidth(chunk)
+					}
+				}
+			} else if currentLen == 0 {
+				currentLine.WriteString(word)
+				currentLen = wLen
 			} else if currentLen+1+wLen <= width {
 				currentLine.WriteString(" ")
 				currentLine.WriteString(word)
@@ -322,7 +359,7 @@ func (v VerticalCardRenderer) Render(out io.Writer, headers []string, rows [][]s
 
 	maxHeaderLen := 0
 	for _, h := range headers {
-		hl := utf8.RuneCountInString(h)
+		hl := displayWidth(h)
 		if hl > maxHeaderLen {
 			maxHeaderLen = hl
 		}
@@ -335,7 +372,7 @@ func (v VerticalCardRenderer) Render(out io.Writer, headers []string, rows [][]s
 
 	for rIdx, row := range rows {
 		recordLabel := fmt.Sprintf("-[ RECORD %d ]", rIdx+1)
-		dashes := w - utf8.RuneCountInString(recordLabel)
+		dashes := w - displayWidth(recordLabel)
 		if dashes < 2 {
 			dashes = 2
 		}
@@ -383,14 +420,14 @@ func computeLinePlacements(headers []string, rows [][]string, W int) []LinePlace
 	totalCols := len(headers)
 	colMax := make([]int, totalCols)
 	for i, h := range headers {
-		colMax[i] = utf8.RuneCountInString(h)
+		colMax[i] = displayWidth(h)
 	}
 	for _, row := range rows {
 		for i, val := range row {
 			if i < totalCols {
 				lines := strings.Split(strings.TrimSpace(val), "\n")
 				for _, l := range lines {
-					w := utf8.RuneCountInString(strings.TrimRight(l, "\r"))
+					w := displayWidth(strings.TrimRight(l, "\r"))
 					if w > colMax[i] {
 						colMax[i] = w
 					}
@@ -402,7 +439,7 @@ func computeLinePlacements(headers []string, rows [][]string, W int) []LinePlace
 	totalNaturalWidth := 1
 	for c := 0; c < totalCols; c++ {
 		colW := colMax[c]
-		minW := utf8.RuneCountInString(headers[c])
+		minW := displayWidth(headers[c])
 		if colW < minW {
 			colW = minW
 		}
@@ -477,7 +514,7 @@ func computeLinePlacements(headers []string, rows [][]string, W int) []LinePlace
 				}
 			} else {
 				colW := colMax[c]
-				minW := utf8.RuneCountInString(headers[c])
+				minW := displayWidth(headers[c])
 				if colW < minW {
 					colW = minW
 				}

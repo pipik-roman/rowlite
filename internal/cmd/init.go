@@ -15,6 +15,7 @@ import (
 const (
 	columnsFlag        = "columns"
 	uniqueFlag         = "unique"
+	requiredFlag       = "required"
 	sortFlag           = "sort"
 	auditFlag          = "audit"
 	auditInsertFlag    = "audit-insert"
@@ -29,6 +30,7 @@ func NewInitCmd() *cobra.Command {
 	var (
 		columnsVal       string
 		uniqueVal        string
+		requiredVal      string
 		sortVal          string
 		auditVal         bool
 		auditInsertVal   string
@@ -73,6 +75,14 @@ Supports column definitions, autoincrement integer IDs, automatic creation/modif
 				}
 			}
 
+			var required []string
+			if requiredVal != "" {
+				required = strings.Split(requiredVal, ",")
+				for i := range required {
+					required[i] = strings.TrimSpace(required[i])
+				}
+			}
+
 			autoIncCol, autoIncStep := "", 0
 			if autoincrementVal != "" {
 				parts := strings.SplitN(autoincrementVal, ":", 2)
@@ -86,8 +96,9 @@ Supports column definitions, autoincrement integer IDs, automatic creation/modif
 			}
 
 			cfg := core.TableConfig{
-				Unique: unique,
-				Sort:   sortVal,
+				Unique:   unique,
+				Required: required,
+				Sort:     sortVal,
 				Audit: core.AuditConfig{
 					Insert: auditInsertVal,
 					Edit:   auditEditVal,
@@ -158,6 +169,7 @@ Supports column definitions, autoincrement integer IDs, automatic creation/modif
 
 	cmd.Flags().StringVarP(&columnsVal, columnsFlag, "c", "", "ordered columns (comma-separated)")
 	cmd.Flags().StringVarP(&uniqueVal, uniqueFlag, "u", "", "unique key columns (comma-separated)")
+	cmd.Flags().StringVarP(&requiredVal, requiredFlag, "r", "", "required columns that cannot be omitted or blank (comma-separated)")
 	cmd.Flags().StringVarP(&sortVal, sortFlag, "s", "", "frontmatter sort rule (e.g., id:asc)")
 	cmd.Flags().BoolVar(&auditVal, auditFlag, false, "enable both creation (created_at) and edit (updated_at) timestamp auditing")
 	cmd.Flags().StringVarP(&auditInsertVal, auditInsertFlag, "i", "", "enable creation timestamp auditing with optional custom column name")

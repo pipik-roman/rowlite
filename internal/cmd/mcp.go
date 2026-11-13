@@ -370,6 +370,9 @@ func NewMcpServer() *mcp.Server {
 		if len(cfg.Unique) > 0 {
 			sb.WriteString(fmt.Sprintf("Unique Keys: %s\n", strings.Join(cfg.Unique, ", ")))
 		}
+		if len(cfg.Required) > 0 {
+			sb.WriteString(fmt.Sprintf("Required Columns: %s\n", strings.Join(cfg.Required, ", ")))
+		}
 		if cfg.Sort != "" {
 			sb.WriteString(fmt.Sprintf("Sort Configuration: %s\n", cfg.Sort))
 		}

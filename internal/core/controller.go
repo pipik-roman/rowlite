@@ -76,6 +76,7 @@ func parseAutoIncrementString(s string) (string, int) {
 // RowliteConfig represents configurations nested under rowlite: namespace
 type RowliteConfig struct {
 	Unique        []string            `yaml:"unique,flow"`
+	Required      []string            `yaml:"required,flow,omitempty"`
 	Sort          string              `yaml:"sort,omitempty"`
 	Audit         AuditConfig         `yaml:"audit,omitempty"`
 	JournalLog    string              `yaml:"journal_log,omitempty"`
@@ -97,10 +98,12 @@ type TableConfig struct {
 	Headers          []string
 	Alignments       []string
 	UniqueIndices    []int
+	RequiredIndices  []int
 	AuditIndices     []int
 	SortRules        []SortRule
 	JournalLog       string
 	Unique           []string
+	Required         []string
 	Sort             string
 	Audit            AuditConfig
 	AutoIncrement    AutoIncrementConfig
@@ -387,12 +390,31 @@ func ParseFrontmatterAndContent(ctx context.Context, filePath string, mode Conte
 		Alignments:    alignments,
 		JournalLog:    raw.Rowlite.JournalLog,
 		Unique:        raw.Rowlite.Unique,
+		Required:      raw.Rowlite.Required,
 		Sort:          raw.Rowlite.Sort,
 		Audit:         raw.Rowlite.Audit,
 		AutoIncrement: raw.Rowlite.AutoIncrement,
 	}
 	if cfg.AutoIncrement.Column != "" && cfg.AutoIncrement.Step <= 0 {
 		cfg.AutoIncrement.Step = 1
+	}
+
+	// Resolve derived Required column indices
+	for _, r := range cfg.Required {
+		colIdx, _, err := ResolveColumn(headers, r)
+		if err != nil {
+			return TableConfig{}, nil, fmt.Errorf("required column %w", err)
+		}
+		found := false
+		for _, existing := range cfg.RequiredIndices {
+			if existing == colIdx {
+				found = true
+				break
+			}
+		}
+		if !found {
+			cfg.RequiredIndices = append(cfg.RequiredIndices, colIdx)
+		}
 	}
 
 	// Resolve derived Sort fields
@@ -544,7 +566,7 @@ func ParseFrontmatterAndContent(ctx context.Context, filePath string, mode Conte
 
 // SerializeConfig formats frontmatter config as valid YAML frontmatter under rowlite: root
 func SerializeConfig(cfg TableConfig) string {
-	if len(cfg.Unique) == 0 && cfg.Sort == "" && cfg.Audit.Insert == "" && cfg.Audit.Edit == "" && cfg.JournalLog == "" && cfg.AutoIncrement.Column == "" {
+	if len(cfg.Unique) == 0 && len(cfg.Required) == 0 && cfg.Sort == "" && cfg.Audit.Insert == "" && cfg.Audit.Edit == "" && cfg.JournalLog == "" && cfg.AutoIncrement.Column == "" {
 		return ""
 	}
 	var sb strings.Builder
@@ -557,6 +579,20 @@ func SerializeConfig(cfg TableConfig) string {
 				sb.WriteString(", ")
 			}
 			sb.WriteString(u)
+		}
+		sb.WriteString("]\n")
+	}
+	if len(cfg.Required) > 0 {
+		sb.WriteString("  required: [")
+		for i, r := range cfg.Required {
+			if i > 0 {
+				sb.WriteString(", ")
+			}
+			if strings.ContainsAny(r, " ,:[]{}#&*!|>'\"%@`") {
+				sb.WriteString(strconv.Quote(r))
+			} else {
+				sb.WriteString(r)
+			}
 		}
 		sb.WriteString("]\n")
 	}
@@ -826,6 +862,13 @@ func InitTable(ctx context.Context, filePath string, columns []string, cfg Table
 		_, _, err := ResolveColumn(columns, u)
 		if err != nil {
 			return fmt.Errorf("unique column %w", err)
+		}
+	}
+
+	for _, r := range cfg.Required {
+		_, _, err := ResolveColumn(columns, r)
+		if err != nil {
+			return fmt.Errorf("required column %w", err)
 		}
 	}
 
@@ -1160,6 +1203,13 @@ func AppendRowsWithOptions(
 		rowCells := make([]string, len(cfg.Headers))
 		for i, h := range cfg.Headers {
 			rowCells[i] = resolvedMap[h]
+		}
+
+		// Enforce required column constraints
+		for _, reqIdx := range cfg.RequiredIndices {
+			if reqIdx < len(rowCells) && strings.TrimSpace(rowCells[reqIdx]) == "" {
+				return fmt.Errorf("constraint violation: column %q is required and cannot be empty", cfg.Headers[reqIdx])
+			}
 		}
 
 		// Perform uniqueness checks

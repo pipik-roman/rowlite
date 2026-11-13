@@ -112,6 +112,18 @@ func ApplyRowUpdate(
 		mutatedMap[canonicalName] = newVal
 	}
 
+	// Defense-in-depth: check required constraints on modified columns
+	for _, reqIdx := range cfg.RequiredIndices {
+		if reqIdx < len(headers) {
+			reqCol := headers[reqIdx]
+			if newVal, ok := mutatedMap[reqCol]; ok {
+				if strings.TrimSpace(newVal) == "" {
+					return nil, nil, fmt.Errorf("constraint violation: column %q is required and cannot be set to empty", reqCol)
+				}
+			}
+		}
+	}
+
 	// Auto-stamp edit audit columns if not explicitly overridden
 	for _, colIdx := range cfg.AuditIndices {
 		if colIdx < len(headers) {
@@ -174,6 +186,18 @@ func UpdateWithOptions(
 			return 0, err
 		}
 		resolvedUpdates[canonicalName] = v
+	}
+
+	// Step 3b: Fast-path constraint violation check for required columns
+	for _, reqIdx := range cfg.RequiredIndices {
+		if reqIdx < len(headers) {
+			reqCol := headers[reqIdx]
+			if newVal, ok := resolvedUpdates[reqCol]; ok {
+				if strings.TrimSpace(newVal) == "" {
+					return 0, fmt.Errorf("constraint violation: column %q is required and cannot be set to empty", reqCol)
+				}
+			}
+		}
 	}
 
 	// Step 4: Parse WHERE filters

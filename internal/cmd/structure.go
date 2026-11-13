@@ -36,6 +36,9 @@ func NewStructureCmd() *cobra.Command {
 			if len(cfg.Unique) > 0 {
 				fmt.Fprintf(cmd.OutOrStdout(), "Unique Keys: %s\n", strings.Join(cfg.Unique, ", "))
 			}
+			if len(cfg.Required) > 0 {
+				fmt.Fprintf(cmd.OutOrStdout(), "Required Columns: %s\n", strings.Join(cfg.Required, ", "))
+			}
 			if cfg.Sort != "" {
 				fmt.Fprintf(cmd.OutOrStdout(), "Sort Configuration: %s\n", cfg.Sort)
 			}

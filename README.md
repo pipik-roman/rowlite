@@ -44,6 +44,8 @@ And that is how rowlite was born.
 - **Model Context Protocol native**: Fully compatible with the MCP specification for seamless integration with AI agent loops (Cursor, Claude Code, Antigravity, etc.) with thread-safe `TableConfig` caching.
 - **4-Column Journal log**: Audit table change events to append-only `.log` files (`| timestamp | operation | row_key | details |`).
 
+> 📖 **Parameter & Feature Matrix**: For a complete table of all CLI flags vs. MCP tool arguments with architectural evaluations for AI agentic design, see [**docs/features.md**](docs/features.md).
+
 ## Quickstart
 
 ### 1. Installation

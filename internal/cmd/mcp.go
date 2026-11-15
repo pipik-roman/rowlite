@@ -4,7 +4,9 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"net/url"
 	"os"
+	"path/filepath"
 	"reflect"
 	"strconv"
 	"strings"
@@ -16,6 +18,167 @@ import (
 
 	"github.com/pipik-roman/rowlite/internal/core"
 )
+
+// fileURIToPath converts an RFC 8089 file:// URI into a clean local OS filesystem path.
+// Supports Windows drive letters, percent-unescaping, POSIX paths, and UNC network shares.
+func fileURIToPath(uriStr string) (string, error) {
+	if strings.TrimSpace(uriStr) == "" {
+		return "", fmt.Errorf("URI cannot be empty")
+	}
+
+	u, err := url.Parse(uriStr)
+	if err != nil {
+		return "", fmt.Errorf("invalid URI %q: %w", uriStr, err)
+	}
+
+	if u.Scheme != "file" {
+		return "", fmt.Errorf("unsupported URI scheme %q; expected 'file'", u.Scheme)
+	}
+
+	rawPath := u.Path
+	unescapedPath, err := url.PathUnescape(rawPath)
+	if err != nil {
+		return "", fmt.Errorf("failed to unescape URI path %q: %w", rawPath, err)
+	}
+
+	host := u.Host
+	if host != "" && host != "localhost" {
+		if len(host) == 2 && isDriveLetter(host[0]) && host[1] == ':' {
+			unescapedPath = host + unescapedPath
+		} else {
+			return filepath.Clean(`\\` + host + filepath.FromSlash(unescapedPath)), nil
+		}
+	}
+
+	if len(unescapedPath) >= 3 && unescapedPath[0] == '/' && isDriveLetter(unescapedPath[1]) && unescapedPath[2] == ':' {
+		unescapedPath = unescapedPath[1:]
+	}
+
+	return filepath.Clean(filepath.FromSlash(unescapedPath)), nil
+}
+
+func isDriveLetter(c byte) bool {
+	return ('a' <= c && c <= 'z') || ('A' <= c && c <= 'Z')
+}
+
+// WorkspaceManager manages workspace root discovery and path resolution for the Rowlite MCP server.
+type WorkspaceManager struct {
+	cliRoot     string
+	mu          sync.RWMutex
+	clientRoots []string
+	initialized bool
+}
+
+// NewWorkspaceManager constructs a WorkspaceManager with an optional explicit CLI root directory.
+func NewWorkspaceManager(cliRoot string) *WorkspaceManager {
+	cleanRoot := ""
+	if strings.TrimSpace(cliRoot) != "" {
+		abs, err := filepath.Abs(cliRoot)
+		if err == nil {
+			cleanRoot = filepath.Clean(abs)
+		} else {
+			cleanRoot = filepath.Clean(cliRoot)
+		}
+	}
+	return &WorkspaceManager{
+		cliRoot: cleanRoot,
+	}
+}
+
+// SetClientRoots explicitly sets the cached client workspace roots in a thread-safe manner.
+func (mgr *WorkspaceManager) SetClientRoots(roots []string) {
+	mgr.mu.Lock()
+	defer mgr.mu.Unlock()
+	cleanRoots := make([]string, 0, len(roots))
+	for _, r := range roots {
+		if strings.TrimSpace(r) != "" {
+			cleanRoots = append(cleanRoots, filepath.Clean(r))
+		}
+	}
+	mgr.clientRoots = cleanRoots
+	mgr.initialized = true
+}
+
+// UpdateRootsFromSession queries the client's roots/list endpoint over the active session
+// and updates the cached client workspace roots.
+func (mgr *WorkspaceManager) UpdateRootsFromSession(ctx context.Context, session *mcp.ServerSession) error {
+	if session == nil {
+		return nil
+	}
+	res, err := session.ListRoots(ctx, nil)
+	if err != nil {
+		mgr.mu.Lock()
+		mgr.initialized = true
+		mgr.mu.Unlock()
+		return err
+	}
+	var newRoots []string
+	for _, r := range res.Roots {
+		if r == nil || strings.TrimSpace(r.URI) == "" {
+			continue
+		}
+		p, err := fileURIToPath(r.URI)
+		if err != nil {
+			continue
+		}
+		newRoots = append(newRoots, p)
+	}
+
+	mgr.mu.Lock()
+	mgr.clientRoots = newRoots
+	mgr.initialized = true
+	mgr.mu.Unlock()
+
+	return nil
+}
+
+// ResolvePath resolves a file path against configured workspace roots according to precedence:
+// 1. Absolute paths are returned directly (cleaned).
+// 2. Explicit CLI root (--root / -r) takes precedence over client roots.
+// 3. Client roots (from roots/list) resolve via existence probing, falling back to root 0 for creation.
+// 4. If no root is configured, returns an actionable fail-fast error.
+func (mgr *WorkspaceManager) ResolvePath(ctx context.Context, session *mcp.ServerSession, path string) (string, error) {
+	trimmed := strings.TrimSpace(path)
+	if trimmed == "" {
+		return "", fmt.Errorf("path cannot be empty")
+	}
+	if filepath.IsAbs(trimmed) {
+		return filepath.Clean(trimmed), nil
+	}
+
+	if mgr != nil && mgr.cliRoot != "" {
+		return filepath.Clean(filepath.Join(mgr.cliRoot, trimmed)), nil
+	}
+
+	if mgr != nil {
+		mgr.mu.RLock()
+		needsInit := !mgr.initialized && session != nil
+		mgr.mu.RUnlock()
+
+		if needsInit {
+			_ = mgr.UpdateRootsFromSession(ctx, session)
+		}
+
+		mgr.mu.RLock()
+		defer mgr.mu.RUnlock()
+
+		if len(mgr.clientRoots) == 1 {
+			return filepath.Clean(filepath.Join(mgr.clientRoots[0], trimmed)), nil
+		}
+
+		if len(mgr.clientRoots) > 1 {
+			for _, root := range mgr.clientRoots {
+				candidate := filepath.Clean(filepath.Join(root, trimmed))
+				if _, err := os.Stat(candidate); err == nil {
+					return candidate, nil
+				}
+			}
+			return filepath.Clean(filepath.Join(mgr.clientRoots[0], trimmed)), nil
+		}
+	}
+
+	return "", fmt.Errorf("relative path '%s' provided but no workspace root is configured; provide an absolute path, configure 'rowlite mcp --root', or connect via a client supporting 'roots/list'", trimmed)
+}
 
 type cachedTableConfig struct {
 	cfg     core.TableConfig
@@ -102,14 +265,65 @@ func parseIndexArg(raw any) string {
 	}
 }
 
-// NewMcpServer constructs the Rowlite MCP server with minimal AI-first tool schemas
-// and shared server-level instructions to avoid per-tool description bloat.
+func parseSetArg(raw any) (map[string]string, error) {
+	if raw == nil {
+		return nil, fmt.Errorf("set parameter is required")
+	}
+	switch v := raw.(type) {
+	case map[string]string:
+		return v, nil
+	case map[string]any:
+		res := make(map[string]string, len(v))
+		for k, val := range v {
+			res[k] = fmt.Sprint(val)
+		}
+		return res, nil
+	case string:
+		trimmed := strings.TrimSpace(v)
+		if strings.HasPrefix(trimmed, "{") {
+			return core.ParseUpdateData(trimmed)
+		}
+		return core.ParseSetExpressions([]string{trimmed})
+	case []string:
+		return core.ParseSetExpressions(v)
+	case []any:
+		var strs []string
+		for _, item := range v {
+			strs = append(strs, fmt.Sprint(item))
+		}
+		return core.ParseSetExpressions(strs)
+	default:
+		return nil, fmt.Errorf("invalid set parameter type: %T", raw)
+	}
+}
+
+// NewMcpServer constructs the Rowlite MCP server with default settings and no CLI root.
 func NewMcpServer() *mcp.Server {
+	return NewMcpServerWithRoot("")
+}
+
+// NewMcpServerWithRoot constructs the Rowlite MCP server bound to an explicit CLI root directory.
+func NewMcpServerWithRoot(cliRoot string) *mcp.Server {
+	return NewMcpServerWithManager(NewWorkspaceManager(cliRoot))
+}
+
+// NewMcpServerWithManager constructs the Rowlite MCP server with a given WorkspaceManager,
+// minimal AI-first tool schemas, and shared server-level instructions to avoid per-tool description bloat.
+func NewMcpServerWithManager(mgr *WorkspaceManager) *mcp.Server {
+	if mgr == nil {
+		mgr = NewWorkspaceManager("")
+	}
+
 	server := mcp.NewServer(&mcp.Implementation{
 		Name:    "rowlite",
 		Version: Version,
 	}, &mcp.ServerOptions{
-		Instructions: "Markdown GFM table engine. Filter syntax for 'where': 'Col == val' (operators: ==, !=, like, regex). Sort syntax: 'Col:asc' or 'Col:desc'.",
+		Instructions: "Markdown GFM table engine. Filter syntax for 'where': 'Col == val' (operators: ==, !=, like, regex). Sort syntax: 'Col:asc' or 'Col:desc'. File paths must be absolute, or relative to the workspace root.",
+		RootsListChangedHandler: func(ctx context.Context, req *mcp.RootsListChangedRequest) {
+			if req != nil && req.Session != nil {
+				_ = mgr.UpdateRootsFromSession(ctx, req.Session)
+			}
+		},
 	})
 
 	cache := NewTableConfigCache()
@@ -124,13 +338,18 @@ func NewMcpServer() *mcp.Server {
 		Name:        "rowlite_init",
 		Description: "Initialize table columns and constraints",
 	}, func(ctx context.Context, req *mcp.CallToolRequest, args InitTableArgs) (*mcp.CallToolResult, any, error) {
+		filePath, err := mgr.ResolvePath(ctx, req.Session, args.File)
+		if err != nil {
+			return nil, nil, err
+		}
+
 		cfg := core.TableConfig{
 			Unique: args.Unique,
 			Sort:   args.Sort,
 		}
 
 		fileExists := false
-		if _, err := os.Stat(args.File); err == nil {
+		if _, err := os.Stat(filePath); err == nil {
 			fileExists = true
 		}
 
@@ -139,7 +358,7 @@ func NewMcpServer() *mcp.Server {
 			if !fileExists {
 				return nil, nil, fmt.Errorf("columns parameter is required when creating a new table")
 			}
-			cfgParsed, _, err := cache.GetOrParse(ctx, args.File, core.ContentModeNone)
+			cfgParsed, _, err := cache.GetOrParse(ctx, filePath, core.ContentModeNone)
 			if err != nil {
 				return nil, nil, fmt.Errorf("failed to parse existing table structure: %w", err)
 			}
@@ -152,7 +371,7 @@ func NewMcpServer() *mcp.Server {
 				}
 			}
 		} else if fileExists {
-			cfgParsed, _, err := cache.GetOrParse(ctx, args.File, core.ContentModeNone)
+			cfgParsed, _, err := cache.GetOrParse(ctx, filePath, core.ContentModeNone)
 			if err == nil && len(cfgParsed.Headers) > 0 {
 				var existingUserCols []string
 				for _, h := range cfgParsed.Headers {
@@ -166,10 +385,10 @@ func NewMcpServer() *mcp.Server {
 			}
 		}
 
-		if err := core.InitTable(ctx, args.File, columns, cfg); err != nil {
+		if err := core.InitTable(ctx, filePath, columns, cfg); err != nil {
 			return nil, nil, err
 		}
-		cache.Invalidate(args.File)
+		cache.Invalidate(filePath)
 		return &mcp.CallToolResult{
 			Content: []mcp.Content{
 				&mcp.TextContent{Text: fmt.Sprintf("Table successfully initialized in %s", args.File)},
@@ -187,6 +406,11 @@ func NewMcpServer() *mcp.Server {
 		Name:        "rowlite_list",
 		Description: "Query rows from a Markdown table",
 	}, func(ctx context.Context, req *mcp.CallToolRequest, args ListContentArgs) (*mcp.CallToolResult, any, error) {
+		filePath, err := mgr.ResolvePath(ctx, req.Session, args.File)
+		if err != nil {
+			return nil, nil, err
+		}
+
 		filters, err := core.ParseFilters(args.Where)
 		if err != nil {
 			return nil, nil, err
@@ -197,7 +421,7 @@ func NewMcpServer() *mcp.Server {
 			Limit:  args.Limit,
 		}
 
-		cfgParsed, rows, err := cache.GetOrParse(ctx, args.File, core.ContentModeAll)
+		cfgParsed, rows, err := cache.GetOrParse(ctx, filePath, core.ContentModeAll)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -242,7 +466,12 @@ func NewMcpServer() *mcp.Server {
 		Name:        "rowlite_count",
 		Description: "Count matching rows in a Markdown table",
 	}, func(ctx context.Context, req *mcp.CallToolRequest, args CountContentArgs) (*mcp.CallToolResult, any, error) {
-		count, err := core.CountWithOptions(ctx, args.File, args.Where, core.PositionalOptions{})
+		filePath, err := mgr.ResolvePath(ctx, req.Session, args.File)
+		if err != nil {
+			return nil, nil, err
+		}
+
+		count, err := core.CountWithOptions(ctx, filePath, args.Where, core.PositionalOptions{})
 		if err != nil {
 			return nil, nil, err
 		}
@@ -262,10 +491,15 @@ func NewMcpServer() *mcp.Server {
 		Name:        "rowlite_append",
 		Description: "Append a row to a Markdown table",
 	}, func(ctx context.Context, req *mcp.CallToolRequest, args AppendRowArgs) (*mcp.CallToolResult, any, error) {
-		if err := core.AppendRowWithOptions(ctx, args.File, args.Row, ""); err != nil {
+		filePath, err := mgr.ResolvePath(ctx, req.Session, args.File)
+		if err != nil {
 			return nil, nil, err
 		}
-		cache.Invalidate(args.File)
+
+		if err := core.AppendRowWithOptions(ctx, filePath, args.Row, ""); err != nil {
+			return nil, nil, err
+		}
+		cache.Invalidate(filePath)
 		return &mcp.CallToolResult{
 			Content: []mcp.Content{
 				&mcp.TextContent{Text: "Row successfully appended"},
@@ -274,25 +508,35 @@ func NewMcpServer() *mcp.Server {
 	})
 
 	type UpdateRowsArgs struct {
-		File  string            `json:"file"`
-		Where []string          `json:"where,omitempty"`
-		Index any               `json:"index,omitempty" jsonschema:"0-based index or range (e.g. 0, '2..5')"`
-		Set   map[string]string `json:"set"`
+		File  string   `json:"file"`
+		Where []string `json:"where,omitempty"`
+		Index any      `json:"index,omitempty" jsonschema:"0-based index or range (e.g. 0, '2..5')"`
+		Set   any      `json:"set"`
 	}
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        "rowlite_update",
 		Description: "Update matching rows in a Markdown table",
 	}, func(ctx context.Context, req *mcp.CallToolRequest, args UpdateRowsArgs) (*mcp.CallToolResult, any, error) {
-		posOpts := core.PositionalOptions{
-			Index: parseIndexArg(args.Index),
-		}
-
-		count, err := core.UpdateWithOptions(ctx, args.File, args.Where, posOpts, args.Set, "", false, false)
+		filePath, err := mgr.ResolvePath(ctx, req.Session, args.File)
 		if err != nil {
 			return nil, nil, err
 		}
 
-		cache.Invalidate(args.File)
+		setMap, err := parseSetArg(args.Set)
+		if err != nil {
+			return nil, nil, err
+		}
+
+		posOpts := core.PositionalOptions{
+			Index: parseIndexArg(args.Index),
+		}
+
+		count, err := core.UpdateWithOptions(ctx, filePath, args.Where, posOpts, setMap, "", false, false)
+		if err != nil {
+			return nil, nil, err
+		}
+
+		cache.Invalidate(filePath)
 
 		return &mcp.CallToolResult{
 			Content: []mcp.Content{
@@ -310,16 +554,21 @@ func NewMcpServer() *mcp.Server {
 		Name:        "rowlite_delete",
 		Description: "Delete matching rows from a Markdown table",
 	}, func(ctx context.Context, req *mcp.CallToolRequest, args DeleteRowsArgs) (*mcp.CallToolResult, any, error) {
-		posOpts := core.PositionalOptions{
-			Index: parseIndexArg(args.Index),
-		}
-
-		count, err := core.DeleteWithOptions(ctx, args.File, args.Where, posOpts, "", false, false)
+		filePath, err := mgr.ResolvePath(ctx, req.Session, args.File)
 		if err != nil {
 			return nil, nil, err
 		}
 
-		cache.Invalidate(args.File)
+		posOpts := core.PositionalOptions{
+			Index: parseIndexArg(args.Index),
+		}
+
+		count, err := core.DeleteWithOptions(ctx, filePath, args.Where, posOpts, "", false, false)
+		if err != nil {
+			return nil, nil, err
+		}
+
+		cache.Invalidate(filePath)
 
 		return &mcp.CallToolResult{
 			Content: []mcp.Content{
@@ -336,10 +585,15 @@ func NewMcpServer() *mcp.Server {
 		Name:        "rowlite_sort",
 		Description: "Sort table rows in-place",
 	}, func(ctx context.Context, req *mcp.CallToolRequest, args SortTableArgs) (*mcp.CallToolResult, any, error) {
-		if err := core.SortTableAction(ctx, args.File, args.By, false); err != nil {
+		filePath, err := mgr.ResolvePath(ctx, req.Session, args.File)
+		if err != nil {
 			return nil, nil, err
 		}
-		cache.Invalidate(args.File)
+
+		if err := core.SortTableAction(ctx, filePath, args.By, false); err != nil {
+			return nil, nil, err
+		}
+		cache.Invalidate(filePath)
 		return &mcp.CallToolResult{
 			Content: []mcp.Content{
 				&mcp.TextContent{Text: "Table successfully sorted"},
@@ -354,7 +608,12 @@ func NewMcpServer() *mcp.Server {
 		Name:        "rowlite_get_structure",
 		Description: "Inspect table columns and constraints",
 	}, func(ctx context.Context, req *mcp.CallToolRequest, args GetTableStructureArgs) (*mcp.CallToolResult, any, error) {
-		cfg, _, err := cache.GetOrParse(ctx, args.File, core.ContentModeNone)
+		filePath, err := mgr.ResolvePath(ctx, req.Session, args.File)
+		if err != nil {
+			return nil, nil, err
+		}
+
+		cfg, _, err := cache.GetOrParse(ctx, filePath, core.ContentModeNone)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -396,18 +655,22 @@ func NewMcpServer() *mcp.Server {
 	return server
 }
 
+// NewMcpCmd constructs the cobra command for starting the Rowlite stdio MCP server.
 func NewMcpCmd() *cobra.Command {
+	var rootPath string
 	cmd := &cobra.Command{
 		Use:   "mcp",
 		Short: "Start Rowlite stdio MCP server",
-		Run: func(cmd *cobra.Command, args []string) {
-			server := NewMcpServer()
-			if err := server.Run(context.Background(), &mcp.StdioTransport{}); err != nil {
+		RunE: func(cmd *cobra.Command, args []string) error {
+			server := NewMcpServerWithRoot(rootPath)
+			if err := server.Run(cmd.Context(), &mcp.StdioTransport{}); err != nil {
 				log.Printf("Server failed: %v", err)
+				return err
 			}
+			return nil
 		},
 	}
+	cmd.Flags().StringVarP(&rootPath, "root", "r", "", "Workspace root directory for resolving relative file paths")
 
 	return cmd
 }
-

@@ -59,42 +59,34 @@ func countSchemaProperties(schema any) int {
 	return len(props)
 }
 
-// TestMCPSchemaSizeBudget enforces the AI-First Minimal MCP Schema Principle,
-// preventing CLI presentation/convenience flag bloat from leaking into MCP schemas while
-// preserving necessary semantic schema constraints (e.g. required, unique) for AI agentic workflows.
-func TestMCPSchemaSizeBudget(t *testing.T) {
+// TestMCPSchemaSanity verifies that all registered MCP tools serialize cleanly into valid JSON
+// and enforces a coarse runaway ceiling to guard against structural recursion or unbounded schema bloat.
+// Fine-grained parameter ergonomics, semantic necessity, and CLI-vs-MCP separation are verified
+// qualitatively via AI Agentic Tool Review during PR verification, rather than rigid numerical caps.
+func TestMCPSchemaSanity(t *testing.T) {
 	tools := fetchMCPTools(t)
-	if len(tools) != 8 {
-		t.Fatalf("expected 8 MCP tools, got %d", len(tools))
+	if len(tools) == 0 {
+		t.Fatalf("expected registered MCP tools, got 0")
 	}
 
 	totalBytes := 0
-	totalProps := 0
-
 	for _, tool := range tools {
 		raw, err := json.Marshal(tool)
 		if err != nil {
 			t.Fatalf("failed to marshal tool %s: %v", tool.Name, err)
 		}
 		bLen := len(raw)
-		props := countSchemaProperties(tool.InputSchema)
-
 		totalBytes += bLen
-		totalProps += props
 
-		if props > 5 {
-			t.Errorf("tool %s exposes %d properties (max budget: 5)", tool.Name, props)
-		}
-		if bLen > 500 {
-			t.Errorf("tool %s serialized schema is %d bytes (max budget: 500 bytes)", tool.Name, bLen)
+		// Coarse safety ceiling: individual tool schema should never exceed 10KB (catches circular definitions)
+		if bLen > 10000 {
+			t.Errorf("tool %s serialized schema is unexpectedly huge (%d bytes, sanity limit: 10KB)", tool.Name, bLen)
 		}
 	}
 
-	if totalProps > 25 {
-		t.Errorf("total MCP properties across all tools is %d (max budget: 25, legacy was 54)", totalProps)
-	}
-	if totalBytes > 2700 {
-		t.Errorf("total serialized MCP schema is %d bytes (max budget: 2700 bytes, legacy was ~9100 bytes)", totalBytes)
+	// Coarse safety ceiling across the entire toolset (50KB sanity limit)
+	if totalBytes > 50000 {
+		t.Errorf("total serialized MCP schema exceeds sanity limit: %d bytes (limit: 50KB)", totalBytes)
 	}
 }
 

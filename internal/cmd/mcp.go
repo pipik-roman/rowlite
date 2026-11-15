@@ -115,20 +115,57 @@ func NewMcpServer() *mcp.Server {
 	cache := NewTableConfigCache()
 
 	type InitTableArgs struct {
-		File     string   `json:"file"`
-		Columns  []string `json:"columns,omitempty"`
-		Unique   []string `json:"unique,omitempty"`
-		Required []string `json:"required,omitempty"`
-		Sort     string   `json:"sort,omitempty" jsonschema:"e.g. id:asc"`
+		File          string   `json:"file"`
+		Columns       []string `json:"columns,omitempty"`
+		Unique        []string `json:"unique,omitempty"`
+		Required      []string `json:"required,omitempty"`
+		Sort          string   `json:"sort,omitempty" jsonschema:"e.g. id:asc"`
+		AutoIncrement string   `json:"autoincrement,omitempty" jsonschema:"e.g. id or id:10"`
+		Audit         bool     `json:"audit,omitempty" jsonschema:"enable auto created_at/updated_at timestamps"`
+		AuditInsert   string   `json:"audit_insert,omitempty" jsonschema:"custom insert timestamp column"`
+		AuditEdit     string   `json:"audit_edit,omitempty" jsonschema:"custom edit timestamp column"`
+		JournalLog    string   `json:"journal_log,omitempty" jsonschema:"path to change journal log file"`
 	}
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        "rowlite_init",
 		Description: "Initialize table columns and constraints",
 	}, func(ctx context.Context, req *mcp.CallToolRequest, args InitTableArgs) (*mcp.CallToolResult, any, error) {
+		autoIncCol, autoIncStep := "", 0
+		if args.AutoIncrement != "" {
+			parts := strings.SplitN(args.AutoIncrement, ":", 2)
+			autoIncCol = strings.TrimSpace(parts[0])
+			autoIncStep = 1
+			if len(parts) > 1 {
+				if step, err := strconv.Atoi(strings.TrimSpace(parts[1])); err == nil && step > 0 {
+					autoIncStep = step
+				}
+			}
+		}
+
+		auditInsert := args.AuditInsert
+		auditEdit := args.AuditEdit
+		if args.Audit {
+			if auditInsert == "" {
+				auditInsert = defaultAuditInsert
+			}
+			if auditEdit == "" {
+				auditEdit = defaultAuditEdit
+			}
+		}
+
 		cfg := core.TableConfig{
-			Unique:   args.Unique,
-			Required: args.Required,
-			Sort:     args.Sort,
+			Unique:     args.Unique,
+			Required:   args.Required,
+			Sort:       args.Sort,
+			JournalLog: args.JournalLog,
+			AutoIncrement: core.AutoIncrementConfig{
+				Column: autoIncCol,
+				Step:   autoIncStep,
+			},
+			Audit: core.AuditConfig{
+				Insert: auditInsert,
+				Edit:   auditEdit,
+			},
 		}
 
 		fileExists := false

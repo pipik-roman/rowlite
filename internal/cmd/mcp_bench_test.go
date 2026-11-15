@@ -140,6 +140,73 @@ func TestMCPInit_RequiredConstraint(t *testing.T) {
 	}
 }
 
+// TestMCPInit_FullSchemaConstraints verifies that rowlite_init via MCP exposes and serializes
+// required, unique, autoincrement, audit, and journal_log constraints.
+func TestMCPInit_FullSchemaConstraints(t *testing.T) {
+	ctx := context.Background()
+	server := cmd.NewMcpServer()
+	client := mcp.NewClient(&mcp.Implementation{
+		Name:    "mcp-full-init-client",
+		Version: "1.0.0",
+	}, nil)
+
+	t1, t2 := mcp.NewInMemoryTransports()
+	serverSession, err := server.Connect(ctx, t1, nil)
+	if err != nil {
+		t.Fatalf("server.Connect failed: %v", err)
+	}
+	defer serverSession.Close()
+
+	clientSession, err := client.Connect(ctx, t2, nil)
+	if err != nil {
+		t.Fatalf("client.Connect failed: %v", err)
+	}
+	defer clientSession.Close()
+
+	tmpDir := t.TempDir()
+	tablePath := filepath.Join(tmpDir, "full_init.md")
+
+	res, err := clientSession.CallTool(ctx, &mcp.CallToolParams{
+		Name: "rowlite_init",
+		Arguments: map[string]any{
+			"file":          tablePath,
+			"columns":       []string{"id", "task", "status"},
+			"required":      []string{"task"},
+			"unique":        []string{"id"},
+			"autoincrement": "id:5",
+			"audit":         true,
+			"journal_log":   "full_init.log",
+		},
+	})
+	if err != nil {
+		t.Fatalf("CallTool rowlite_init returned protocol error: %v", err)
+	}
+	if res.IsError {
+		t.Fatalf("CallTool rowlite_init failed: %v", res)
+	}
+
+	data, err := os.ReadFile(tablePath)
+	if err != nil {
+		t.Fatalf("failed to read created file: %v", err)
+	}
+	content := string(data)
+	if !strings.Contains(content, "required: [task]") {
+		t.Errorf("expected frontmatter to contain 'required: [task]', got:\n%s", content)
+	}
+	if !strings.Contains(content, "unique: [id]") {
+		t.Errorf("expected frontmatter to contain 'unique: [id]', got:\n%s", content)
+	}
+	if !strings.Contains(content, "autoincrement:") || !strings.Contains(content, "step: 5") {
+		t.Errorf("expected frontmatter to contain autoincrement with step 5, got:\n%s", content)
+	}
+	if !strings.Contains(content, "audit:") || !strings.Contains(content, "created_at") {
+		t.Errorf("expected frontmatter to contain audit with created_at, got:\n%s", content)
+	}
+	if !strings.Contains(content, "journal_log: full_init.log") {
+		t.Errorf("expected frontmatter to contain journal_log: full_init.log, got:\n%s", content)
+	}
+}
+
 // BenchmarkMCPSchemaSize measures total and per-tool MCP schema footprint (bytes, properties, estimated tokens).
 func BenchmarkMCPSchemaSize(b *testing.B) {
 	tools := fetchMCPTools(b)

@@ -51,11 +51,11 @@ Initializes a new Markdown table file or updates YAML frontmatter constraints on
 | **Unique Constraint** | `-u, --unique` | `unique` | `[]string` | `[]` | Columns enforcing unique value constraints. | **Exposed in MCP**. Critical data integrity constraint. |
 | **Required Constraint** | `-r, --required` | `required` | `[]string` | `[]` | Columns that cannot be empty or missing on write. | **Exposed in MCP**. Essential schema constraint; prevents incomplete records in agent pipelines. |
 | **Default Sort** | `-s, --sort` | `sort` | `string` | `""` | Default sort directive (`col:asc` or `col:desc`). | **Exposed in MCP**. Defines physical table ordering. |
-| **Auto-Increment** | `-a, --autoincrement` | *Frontmatter* | `string` | `""` | Configures auto-incrementing ID column (`id` or `id:step`). | **CLI / Frontmatter Only**. Configured once during table setup or edited in frontmatter; omitted from standard agent init calls to maintain clean schema focus. |
-| **Audit Timestamps** | `--audit` | *Frontmatter* | `bool` | `false` | Enables automatic `created_at` / `updated_at` columns. | **CLI / Frontmatter Only**. System-level metadata feature enabled via frontmatter or CLI setup. |
-| **Audit Insert Column** | `-i, --audit-insert` | *Frontmatter* | `string` | `"created_at"` | Custom column name for insertion timestamp. | **CLI / Frontmatter Only**. Architectural naming preference configured in frontmatter. |
-| **Audit Edit Column** | `-e, --audit-edit` | *Frontmatter* | `string` | `"updated_at"` | Custom column name for modification timestamp. | **CLI / Frontmatter Only**. Architectural naming preference configured in frontmatter. |
-| **Change Journal** | `-j, --journal-log` | *Frontmatter* | `string` | `""` | Path to change journal log file (`.log`). | **CLI / Frontmatter Only**. System auditing configuration declared in frontmatter. |
+| **Auto-Increment** | `-a, --autoincrement` | `autoincrement` | `string` | `""` | Configures auto-incrementing ID column (`id` or `id:step`). | **Exposed in MCP**. Essential schema feature; allows AI agents to declare auto-incrementing integer sequences during table initialization without manual YAML surgery. |
+| **Audit Timestamps** | `--audit` | `audit` | `bool` | `false` | Enables automatic `created_at` / `updated_at` columns on writes. | **Exposed in MCP**. Core operational integrity; eliminates manual timestamp calculation and formatting by AI agents. |
+| **Audit Insert Column** | `-i, --audit-insert` | `audit_insert` | `string` | `"created_at"` | Custom column name for insertion timestamp. | **Exposed in MCP**. Enables agents to align auto-audit columns with pre-existing schema conventions. |
+| **Audit Edit Column** | `-e, --audit-edit` | `audit_edit` | `string` | `"updated_at"` | Custom column name for modification timestamp. | **Exposed in MCP**. Enables agents to align edit audit columns with pre-existing schema conventions. |
+| **Change Journal** | `-j, --journal-log` | `journal_log` | `string` | `""` | Path to change journal log file (`.log`). | **Exposed in MCP**. Enables complete audit trail setup for multi-agent workflows in a single tool call. |
 
 ---
 

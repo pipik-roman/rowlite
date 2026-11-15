@@ -35,7 +35,7 @@ And that is how rowlite was born.
 
 ## Features
 - **Zero-config by default**: Works with standard markdown table, no configuration needed. If you need simple CRUD, just use it.
-- **Frontmatter-customization**: Advanced features can be triggered through frontmatter fields (`unique`, `sort`, `audit`, `journal_log`, `autoincrement`).
+- **Frontmatter-customization**: Advanced features can be triggered through frontmatter fields (`required`, `unique`, `sort`, `audit`, `journal_log`, `autoincrement`).
 - **Auto-increment columns**: Automatically generate sequential integer IDs (e.g. `id:10` or `id:1`) for omitted cells on append.
 - **In-place updates**: Safely edits Markdown GFM tables without disturbing surrounding headings, notes, or descriptions in the document.
 - **Sorting and deduplication**: Declare primary columns and sorting columns for simple constraints and ordering.
@@ -112,7 +112,7 @@ rowlite mcp-setup --client copilot
 
 ## CLI Commands
 - `rowlite help` - See CLI help for details
-- `rowlite init <file> [--columns "id,name"] [--autoincrement "id:10"] [--audit | --audit-insert | --audit-edit] [--unique "id"] [--sort "id:asc"] [--journal-log "journal.log"]` - Create new markdown table file or update frontmatter constraints in-place (also supports shorthand flags `-c`, `-a`, `-i`, `-e`, or combined `-ie`, `-u`, `-s`, `-j`).
+- `rowlite init <file> [--columns "id,name"] [--required "id,name"] [--autoincrement "id:10"] [--audit | --audit-insert | --audit-edit] [--unique "id"] [--sort "id:asc"] [--journal-log "journal.log"]` - Create new markdown table file or update frontmatter constraints in-place (also supports shorthand flags `-c`, `-r`, `-a`, `-i`, `-e`, or combined `-ie`, `-u`, `-s`, `-j`).
 - `rowlite structure <file>` - Display column names, alignments, constraints, audit log mappings, and current ETag checksum.
 - `rowlite list <file> [--where "..."] [--head N] [--tail N] [--index "..."] [--offset O] [--limit L] [--format auto|pretty|md|json|csv|tsv] [--include-row-number] [--include-metadata]` - Query, filter, and slice rows.
 - `rowlite count <file> [--where "..."] [--head N] [--tail N] [--index "..."] [--offset O] [--limit L]` - Count queried, filtered, or sliced rows.
@@ -126,8 +126,8 @@ rowlite mcp-setup --client copilot
 Create a new structured Markdown table or update frontmatter constraints in-place:
 
 ```bash
-# Initialize a new table with autoincrement ID and automatic created_at/updated_at audit columns
-rowlite init tasks.md --columns "id,task,status,priority" --autoincrement "id" --audit
+# Initialize a new table with autoincrement ID, required columns, and automatic created_at/updated_at audit columns
+rowlite init tasks.md --columns "id,task,status,priority" --required "task,status" --autoincrement "id" --audit
 
 # Initialize with custom unique key, autoincrement step, and auto-sort rule
 rowlite init tasks.md --columns "id,task,status" --autoincrement "id:10" --unique "id" --sort "id:asc" --audit

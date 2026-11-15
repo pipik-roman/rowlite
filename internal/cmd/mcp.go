@@ -115,18 +115,20 @@ func NewMcpServer() *mcp.Server {
 	cache := NewTableConfigCache()
 
 	type InitTableArgs struct {
-		File    string   `json:"file"`
-		Columns []string `json:"columns,omitempty"`
-		Unique  []string `json:"unique,omitempty"`
-		Sort    string   `json:"sort,omitempty" jsonschema:"e.g. id:asc"`
+		File     string   `json:"file"`
+		Columns  []string `json:"columns,omitempty"`
+		Unique   []string `json:"unique,omitempty"`
+		Required []string `json:"required,omitempty"`
+		Sort     string   `json:"sort,omitempty" jsonschema:"e.g. id:asc"`
 	}
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        "rowlite_init",
 		Description: "Initialize table columns and constraints",
 	}, func(ctx context.Context, req *mcp.CallToolRequest, args InitTableArgs) (*mcp.CallToolResult, any, error) {
 		cfg := core.TableConfig{
-			Unique: args.Unique,
-			Sort:   args.Sort,
+			Unique:   args.Unique,
+			Required: args.Required,
+			Sort:     args.Sort,
 		}
 
 		fileExists := false

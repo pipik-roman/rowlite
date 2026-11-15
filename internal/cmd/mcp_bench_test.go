@@ -3,6 +3,9 @@ package cmd_test
 import (
 	"context"
 	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -57,7 +60,8 @@ func countSchemaProperties(schema any) int {
 }
 
 // TestMCPSchemaSizeBudget enforces the AI-First Minimal MCP Schema Principle,
-// ensuring total and per-tool MCP JSON schemas do not regress into CLI flag bloat.
+// preventing CLI presentation/convenience flag bloat from leaking into MCP schemas while
+// preserving necessary semantic schema constraints (e.g. required, unique) for AI agentic workflows.
 func TestMCPSchemaSizeBudget(t *testing.T) {
 	tools := fetchMCPTools(t)
 	if len(tools) != 8 {
@@ -78,19 +82,69 @@ func TestMCPSchemaSizeBudget(t *testing.T) {
 		totalBytes += bLen
 		totalProps += props
 
-		if props > 4 {
-			t.Errorf("tool %s exposes %d properties (max budget: 4)", tool.Name, props)
+		if props > 5 {
+			t.Errorf("tool %s exposes %d properties (max budget: 5)", tool.Name, props)
 		}
-		if bLen > 450 {
-			t.Errorf("tool %s serialized schema is %d bytes (max budget: 450 bytes)", tool.Name, bLen)
+		if bLen > 500 {
+			t.Errorf("tool %s serialized schema is %d bytes (max budget: 500 bytes)", tool.Name, bLen)
 		}
 	}
 
-	if totalProps > 22 {
-		t.Errorf("total MCP properties across all tools is %d (max budget: 22, legacy was 54)", totalProps)
+	if totalProps > 25 {
+		t.Errorf("total MCP properties across all tools is %d (max budget: 25, legacy was 54)", totalProps)
 	}
-	if totalBytes > 2500 {
-		t.Errorf("total serialized MCP schema is %d bytes (max budget: 2500 bytes, legacy was ~9100 bytes)", totalBytes)
+	if totalBytes > 2700 {
+		t.Errorf("total serialized MCP schema is %d bytes (max budget: 2700 bytes, legacy was ~9100 bytes)", totalBytes)
+	}
+}
+
+// TestMCPInit_RequiredConstraint verifies that rowlite_init via MCP exposes and serializes the required column constraint.
+func TestMCPInit_RequiredConstraint(t *testing.T) {
+	ctx := context.Background()
+	server := cmd.NewMcpServer()
+	client := mcp.NewClient(&mcp.Implementation{
+		Name:    "mcp-init-test-client",
+		Version: "1.0.0",
+	}, nil)
+
+	t1, t2 := mcp.NewInMemoryTransports()
+	serverSession, err := server.Connect(ctx, t1, nil)
+	if err != nil {
+		t.Fatalf("server.Connect failed: %v", err)
+	}
+	defer serverSession.Close()
+
+	clientSession, err := client.Connect(ctx, t2, nil)
+	if err != nil {
+		t.Fatalf("client.Connect failed: %v", err)
+	}
+	defer clientSession.Close()
+
+	tmpDir := t.TempDir()
+	tablePath := filepath.Join(tmpDir, "mcp_req.md")
+
+	res, err := clientSession.CallTool(ctx, &mcp.CallToolParams{
+		Name: "rowlite_init",
+		Arguments: map[string]any{
+			"file":     tablePath,
+			"columns":  []string{"id", "title", "status"},
+			"required": []string{"id", "title"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("CallTool rowlite_init returned protocol error: %v", err)
+	}
+	if res.IsError {
+		t.Fatalf("CallTool rowlite_init failed: %v", res)
+	}
+
+	data, err := os.ReadFile(tablePath)
+	if err != nil {
+		t.Fatalf("failed to read created file: %v", err)
+	}
+	content := string(data)
+	if !strings.Contains(content, "required: [id, title]") {
+		t.Errorf("expected frontmatter to contain 'required: [id, title]', got:\n%s", content)
 	}
 }
 

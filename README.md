@@ -120,6 +120,7 @@ rowlite mcp-setup --client copilot
 - `rowlite update <file> [data-string] [--where "..."] [--set "col=val"] [--data '{"col":"val"}'] [--index "..."] [--head N] [--tail N] [--all] [--dry-run] [--if-match "<etag>"]` - Update matching rows in-place (supports pre-state isolation, auto-audit stamping, OCC, and `--all` conditionless safety).
 - `rowlite delete <file> [--where "..."] [--head N] [--tail N] [--index "..."] [--offset O] [--limit L] [--all] [--dry-run] [--if-match "<etag>"]` - Delete matching rows from table (supports WHERE filters, positional slicing, change journaling, dry-run, OCC, and `--all` conditionless safety).
 - `rowlite sort <file> [--by "column:order,..."] [--trigger]` - Sort table in-place (optionally update frontmatter sort constraint permanently via `--trigger`).
+- `rowlite mcp [--root <path>]` - Start Rowlite stdio MCP server (supports client workspace discovery via `roots/list`, dynamic root synchronization, and optional `--root` / `-r` path resolution).
 - `rowlite mcp-setup [--client <name>] [--scale global|workspace] [--dry-run]` - Register rowlite MCP server in AI client configuration files.
 
 ### Table Initialization (`init`)

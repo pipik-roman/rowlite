@@ -1445,8 +1445,3 @@ func TestUpdateCmd_JSONPrimitives(t *testing.T) {
 		t.Errorf("expected updated row '| 1 | 300 |  |', got:\n%s", fileStr)
 	}
 }
-
-
-
-
-

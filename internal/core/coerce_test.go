@@ -212,3 +212,61 @@ func TestParseJSONRows(t *testing.T) {
 		t.Errorf("expected error for array with nested structure in ParseJSONRows")
 	}
 }
+
+func TestParseJSONRow_RejectsNull(t *testing.T) {
+	tests := []struct {
+		name  string
+		input string
+	}{
+		{name: "bare null", input: "null"},
+		{name: "whitespace-padded null", input: "  null  "},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			row, err := core.ParseJSONRow(tt.input)
+			if err == nil {
+				t.Fatalf("ParseJSONRow(%q) returned nil error with row=%v; expected error rejecting null", tt.input, row)
+			}
+			if !strings.Contains(strings.ToLower(err.Error()), "null") {
+				t.Errorf("ParseJSONRow(%q) error = %q, expected message mentioning 'null'", tt.input, err.Error())
+			}
+		})
+	}
+}
+
+func TestParseJSONRows_RejectsNullElements(t *testing.T) {
+	tests := []struct {
+		name      string
+		input     string
+		errSubstr string
+	}{
+		{
+			name:      "single null element in array",
+			input:     `[null]`,
+			errSubstr: "null",
+		},
+		{
+			name:      "valid object followed by null element in array",
+			input:     `[{"id": 1}, null]`,
+			errSubstr: "row 1",
+		},
+		{
+			name:      "top-level null",
+			input:     `null`,
+			errSubstr: "neither a JSON object nor a JSON array",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			rows, err := core.ParseJSONRows(tt.input)
+			if err == nil {
+				t.Fatalf("ParseJSONRows(%q) returned nil error with rows=%v; expected fail-fast error", tt.input, rows)
+			}
+			if !strings.Contains(strings.ToLower(err.Error()), strings.ToLower(tt.errSubstr)) {
+				t.Errorf("ParseJSONRows(%q) error = %q, expected substring %q", tt.input, err.Error(), tt.errSubstr)
+			}
+		})
+	}
+}

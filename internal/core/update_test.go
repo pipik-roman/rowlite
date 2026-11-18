@@ -524,3 +524,12 @@ func TestParseUpdateData_NumericPrecision(t *testing.T) {
 	}
 }
 
+func TestParseUpdateData_KeyValueFallback(t *testing.T) {
+	res, err := ParseUpdateData("status=active,priority=high")
+	if err != nil {
+		t.Fatalf("ParseUpdateData key-value fallback failed: %v", err)
+	}
+	if res["status"] != "active" || res["priority"] != "high" {
+		t.Errorf("unexpected key-value fallback result: %+v", res)
+	}
+}

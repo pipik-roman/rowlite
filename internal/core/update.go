@@ -2,7 +2,6 @@ package core
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
@@ -64,21 +63,7 @@ func ParseUpdateData(input string) (map[string]string, error) {
 
 	// Try JSON object: {"status":"active", "priority":"high"}
 	if strings.HasPrefix(trimmed, "{") && strings.HasSuffix(trimmed, "}") {
-		var assignments map[string]string
-		err := json.Unmarshal([]byte(trimmed), &assignments)
-		if err != nil {
-			// Try map[string]any for numeric/boolean values
-			var anyMap map[string]any
-			if anyErr := json.Unmarshal([]byte(trimmed), &anyMap); anyErr == nil {
-				assignments = make(map[string]string, len(anyMap))
-				for k, v := range anyMap {
-					assignments[k] = fmt.Sprint(v)
-				}
-				return assignments, nil
-			}
-			return nil, fmt.Errorf("invalid update JSON object: %w", err)
-		}
-		return assignments, nil
+		return ParseJSONRow(trimmed)
 	}
 
 	// Fallback to comma/equals parsing

@@ -255,14 +255,18 @@ func NewMcpServer() *mcp.Server {
 	})
 
 	type AppendRowArgs struct {
-		File string            `json:"file"`
-		Row  map[string]string `json:"row"`
+		File string         `json:"file"`
+		Row  map[string]any `json:"row"`
 	}
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        "rowlite_append",
 		Description: "Append a row to a Markdown table",
 	}, func(ctx context.Context, req *mcp.CallToolRequest, args AppendRowArgs) (*mcp.CallToolResult, any, error) {
-		if err := core.AppendRowWithOptions(ctx, args.File, args.Row, ""); err != nil {
+		coercedRow, err := core.CoerceRow(args.Row)
+		if err != nil {
+			return nil, nil, err
+		}
+		if err := core.AppendRowWithOptions(ctx, args.File, coercedRow, ""); err != nil {
 			return nil, nil, err
 		}
 		cache.Invalidate(args.File)
@@ -274,10 +278,10 @@ func NewMcpServer() *mcp.Server {
 	})
 
 	type UpdateRowsArgs struct {
-		File  string            `json:"file"`
-		Where []string          `json:"where,omitempty"`
-		Index any               `json:"index,omitempty" jsonschema:"0-based index or range (e.g. 0, '2..5')"`
-		Set   map[string]string `json:"set"`
+		File  string         `json:"file"`
+		Where []string       `json:"where,omitempty"`
+		Index any            `json:"index,omitempty" jsonschema:"0-based index or range (e.g. 0, '2..5')"`
+		Set   map[string]any `json:"set"`
 	}
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        "rowlite_update",
@@ -287,7 +291,12 @@ func NewMcpServer() *mcp.Server {
 			Index: parseIndexArg(args.Index),
 		}
 
-		count, err := core.UpdateWithOptions(ctx, args.File, args.Where, posOpts, args.Set, "", false, false)
+		coercedSet, err := core.CoerceRow(args.Set)
+		if err != nil {
+			return nil, nil, err
+		}
+
+		count, err := core.UpdateWithOptions(ctx, args.File, args.Where, posOpts, coercedSet, "", false, false)
 		if err != nil {
 			return nil, nil, err
 		}

@@ -1000,24 +1000,10 @@ func ParseInputData(cfg TableConfig, input string) ([]map[string]string, error) 
 		}
 	}
 
-	// Check if JSON object
-	if strings.HasPrefix(trimmed, "{") && strings.HasSuffix(trimmed, "}") {
-		var row map[string]string
-		err := json.Unmarshal([]byte(trimmed), &row)
-		if err != nil {
-			return nil, fmt.Errorf("invalid row JSON: %w", err)
-		}
-		return []map[string]string{row}, nil
-	}
-
-	// Check if JSON array
-	if strings.HasPrefix(trimmed, "[") && strings.HasSuffix(trimmed, "]") {
-		var rows []map[string]string
-		err := json.Unmarshal([]byte(trimmed), &rows)
-		if err != nil {
-			return nil, fmt.Errorf("invalid rows JSON array: %w", err)
-		}
-		return rows, nil
+	// Check if JSON object or array
+	if (strings.HasPrefix(trimmed, "{") && strings.HasSuffix(trimmed, "}")) ||
+		(strings.HasPrefix(trimmed, "[") && strings.HasSuffix(trimmed, "]")) {
+		return ParseJSONRows(trimmed)
 	}
 
 	// Treat as CSV

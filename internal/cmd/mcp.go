@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"log"
 	"os"
@@ -102,6 +103,36 @@ func parseIndexArg(raw any) string {
 	}
 }
 
+// coerceMCPMapArg extracts a JSON object field (e.g. "row" or "set") from raw
+// MCP tool arguments using token-preserving json.Decoder.UseNumber() decoding so
+// 64-bit integers (> 2^53 - 1) do not lose precision through float64 unmarshaling.
+// Falls back to the pre-unmarshaled map when raw wire arguments are unavailable.
+func coerceMCPMapArg(req *mcp.CallToolRequest, field string, fallback map[string]any) (map[string]string, error) {
+	if req != nil && req.Params != nil && len(req.Params.Arguments) > 0 {
+		var envelope map[string]json.RawMessage
+		if err := json.Unmarshal(req.Params.Arguments, &envelope); err == nil {
+			rawField, ok := envelope[field]
+			if !ok {
+				for k, v := range envelope {
+					if strings.EqualFold(k, field) {
+						rawField = v
+						ok = true
+						break
+					}
+				}
+			}
+			if ok {
+				trimmed := strings.TrimSpace(string(rawField))
+				if trimmed == "" || trimmed == "null" {
+					return core.CoerceRow(fallback)
+				}
+				return core.ParseJSONRow(trimmed)
+			}
+		}
+	}
+	return core.CoerceRow(fallback)
+}
+
 // NewMcpServer constructs the Rowlite MCP server with minimal AI-first tool schemas
 // and shared server-level instructions to avoid per-tool description bloat.
 func NewMcpServer() *mcp.Server {
@@ -109,7 +140,7 @@ func NewMcpServer() *mcp.Server {
 		Name:    "rowlite",
 		Version: Version,
 	}, &mcp.ServerOptions{
-		Instructions: "Markdown GFM table engine. Filter syntax for 'where': 'Col == val' (operators: ==, !=, like, regex). Sort syntax: 'Col:asc' or 'Col:desc'.",
+		Instructions: "Markdown GFM table engine. Filter syntax for 'where': 'Col == val' (operators: ==, !=, like, regex). Sort syntax: 'Col:asc' or 'Col:desc'. Cell values in 'row'/'set' must be flat scalars (string, number, bool, null).",
 	})
 
 	cache := NewTableConfigCache()
@@ -262,7 +293,7 @@ func NewMcpServer() *mcp.Server {
 		Name:        "rowlite_append",
 		Description: "Append a row to a Markdown table",
 	}, func(ctx context.Context, req *mcp.CallToolRequest, args AppendRowArgs) (*mcp.CallToolResult, any, error) {
-		coercedRow, err := core.CoerceRow(args.Row)
+		coercedRow, err := coerceMCPMapArg(req, "row", args.Row)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -291,7 +322,7 @@ func NewMcpServer() *mcp.Server {
 			Index: parseIndexArg(args.Index),
 		}
 
-		coercedSet, err := core.CoerceRow(args.Set)
+		coercedSet, err := coerceMCPMapArg(req, "set", args.Set)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -419,4 +450,3 @@ func NewMcpCmd() *cobra.Command {
 
 	return cmd
 }
-

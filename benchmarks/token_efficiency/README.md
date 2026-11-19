@@ -6,15 +6,16 @@ Empirical tool ablation benchmark evaluating LLM token consumption, latency, con
 
 ## 1. Methodology: Controlled Tool Ablation
 
-In accordance with rigorous empirical benchmarking practices, **both experimental arms use identical prompts and identical initial disk state**:
+In accordance with rigorous empirical benchmarking practices, **all experimental arms use identical prompts and identical initial disk state**:
 
 *   **Identical System Prompt**: Neutral assistant directive instructing the model to fulfill the user request and confirm concisely.
 *   **Identical User Prompts**: Fixed declarative user instructions for each scenario.
 *   **Identical Environment**: Markdown table fixture extracted from the canonical 10,000-row dataset ([`internal/core/testdata/large_table_10k.md`](../../internal/core/testdata/large_table_10k.md)) initialized on disk at `table.md`.
-*   **Ablated Variable**: The tools exposed to the agent across 3 experimental arms:
+*   **Ablated Variable**: The tools exposed to the agent across 4 experimental arms:
     *   **Arm 1 (Whole-File Baseline)**: Generic filesystem operations (`read_file`, `write_file`). The model must read the entire table into context and emit the full updated Markdown file to perform mutations.
-    *   **Arm 2 (Targeted Grep & Replace Strong-Man Baseline)**: Surgical editing tools (`grep_search`, `replace_file_content`, fallback `read_file`, `write_file`). The model searches for specific line patterns and attempts targeted contiguous replacements.
-    *   **Arm 3 (Rowlite Native MCP Server)**: Native stdio Model Context Protocol (MCP) server (`rowlite mcp`). The model calls targeted declarative tools (`rowlite_update`, `rowlite_append`, `rowlite_list`, `rowlite_get_structure`).
+    *   **Arm 2 (Targeted Grep & Replace + Fallback)**: Surgical editing tools (`grep_search`, `replace_file_content`, plus `read_file` and `write_file`). Allows testing whether the model chooses grep or falls back to reading the whole file.
+    *   **Arm 3 (Strict Grep & Replace Only)**: Surgical editing tools (`grep_search`, `replace_file_content`) with no `read_file` or `write_file` fallback.
+    *   **Arm 4 (Rowlite Native MCP Server)**: Native stdio Model Context Protocol (MCP) server (`rowlite mcp`). The model calls targeted declarative tools (`rowlite_update`, `rowlite_append`, `rowlite_list`, `rowlite_get_structure`).
 
 ---
 
@@ -31,7 +32,7 @@ The suite evaluates 4 core operational patterns against the canonical table fixt
     ```
 *   **User Prompt**:
     ```text
-    In 'table.md', update the 'Status State' of Task ID 2 from 'pending' to 'active'.
+    In 'table.md', set the 'Status State' of Task ID 2 to 'active'.
     ```
 *   **Tool Expectations**:
     *   *Baseline*: Calls `read_file("table.md")` (ingesting all rows), then calls `write_file("table.md", modified_content)` re-emitting the entire table.

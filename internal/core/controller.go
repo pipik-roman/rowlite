@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strconv"
@@ -760,8 +761,31 @@ func migrateJournalIfNeeded(journalPath string) error {
 	return nil
 }
 
+// ResolveJournalPath computes the target filesystem path for a journal log file.
+// If journalLog is empty, it returns "".
+// If journalLog is absolute, it returns the cleaned absolute path.
+// If journalLog is relative, it resolves it relative to the directory containing tableFilePath.
+func ResolveJournalPath(tableFilePath, journalLog string) string {
+	if journalLog == "" {
+		return ""
+	}
+	cleaned := filepath.FromSlash(journalLog)
+	if filepath.IsAbs(cleaned) {
+		return filepath.Clean(cleaned)
+	}
+	baseDir := filepath.Dir(tableFilePath)
+	return filepath.Clean(filepath.Join(baseDir, cleaned))
+}
+
 // WriteJournalRecord logs operation details into an append-only journal file with 4 columns
 func WriteJournalRecord(ctx context.Context, journalPath string, op string, rowKey string, payload map[string]string) error {
+	dir := filepath.Dir(journalPath)
+	if dir != "" && dir != "." {
+		if err := os.MkdirAll(dir, 0755); err != nil {
+			return fmt.Errorf("failed to create journal directory %q: %w", dir, err)
+		}
+	}
+
 	_ = migrateJournalIfNeeded(journalPath)
 
 	timestamp := time.Now().Format(timestampFormat)

@@ -233,17 +233,19 @@ When AI coding assistants and autonomous agents manipulate Markdown tables, stan
 
 <div align="center">
   <img src="docs/assets/token-efficiency-tokens.png" alt="AI Agent Token Efficiency Benchmark" width="100%" style="max-width: 900px; border-radius: 8px;" />
-  <p><em>Total trajectory token footprint across 50 rows comparing Whole-File, Targeted Grep/Replace, and Rowlite MCP.</em></p>
+  <p><em>Figure 1: Trajectory token breakdown (prompt vs. output + reasoning) across four table operations.</em></p>
   <img src="docs/assets/token-efficiency-latency.png" alt="AI Agent Execution Latency Benchmark" width="100%" style="max-width: 900px; border-radius: 8px; margin-top: 14px;" />
-  <p><em>Wall-clock turn latency and server reliability across 50 rows on NVIDIA DGX Spark architecture.</em></p>
+  <p><em>Figure 2: Wall-clock turn latency on NVIDIA DGX Spark architecture across the same four operations.</em></p>
 </div>
 
-| Operational Scenario | Whole-File Baseline | Targeted Grep/Replace | Rowlite Native MCP | Savings vs Whole | Savings vs Grep | Impact |
+| Operational Scenario | Whole-File | Grep+Fallback† | Strict Grep | Rowlite Native MCP | vs Strict Grep | Impact |
 | :--- | :---: | :---: | :---: | :---: | :---: | :--- |
-| **Point Update (by Key)** | 13,132 tok (38.3s) | 8,789 tok (7.1s) | **2,800 tok (4.1s)** | **-78.7%** | **-68.1%** | **9.3x faster**, zero formatting drift |
-| **Batch Update (Multi-Row)** | 13,265 tok (39.1s) | 11,644 tok (23.1s) | **2,779 tok (3.6s)** | **-79.1%** | **-76.1%** | **6.4x faster**, atomic multi-row mutation |
-| **Auto-Increment Append** | 13,422 tok (42.7s) | 8,912 tok (9.6s) | **4,598 tok (7.1s)** | **-65.7%** | **-48.4%** | Monotonic surrogate key, auto-audit stamp |
-| **Bounded Slicing Query** | 4,271 tok (6.1s) | 4,752 tok (5.1s) | **6,307 tok (7.1s)** | -47.7% | -32.7% | Structured schema filtering |
+| **Batch Update (Multi-Row)** | 13,275 tok (39.1s) | 11,681 tok (22.6s) | 25,108 tok (28.7s) | **2,757 tok (3.1s)** | **-89.0%** | **9.3× faster**, atomic multi-row mutation |
+| **Auto-Increment Append** | 13,346 tok (39.1s) | 8,880 tok (8.1s) | 17,135 tok (19.6s) | **4,485 tok (5.6s)** | **-73.8%** | **3.5× faster**, surrogate key + auto-audit |
+| **Point Update (by Key)** | 13,047 tok (36.8s) | 8,585 tok (5.1s) | 8,003 tok (7.1s) | **2,768 tok (4.1s)** | **-65.4%** | **1.7× faster**, zero formatting drift |
+| **Bounded Slicing Query** | 4,183 tok (4.1s) | 4,755 tok (4.1s) | **1,937 tok (3.6s)** | 6,310 tok (7.1s) | +225.8% | Structured schema filtering (grep wins small reads) |
+
+> `†` In all four scenarios above, the Grep+Fallback arm skipped `grep_search` and read the entire file via `read_file` on Turn 1. Full 4-arm results (`qwen3.8-27b` on DGX Spark, 50 rows) are archived in the [Latest Snapshot](benchmarks/2026-11-12_140006_token_efficiency.md).
 
 > Complete benchmark methodology, historical snapshots, and reproduction instructions are available in the [Token Efficiency Benchmark Guide](benchmarks/token_efficiency/README.md) and [Historical Archive](benchmarks/README.md).
 

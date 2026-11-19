@@ -31,6 +31,7 @@ For complete test definitions, scenario prompts, and CLI arguments, see the [Tok
 <!-- TOKEN_BENCHMARKS_TABLE -->
 | Timestamp | Snapshot | Model / Engine | Scenarios | Highlights |
 | :--- | :--- | :--- | :--- | :--- |
+| **2026-11-12 14:00:06** | [LLM Token Efficiency Snapshot](2026-11-12_140006_token_efficiency.md) | `qwen3.8-27b` | 4 scenarios | Up to 79.2% vs whole-file, 76.4% vs grep+fallback, 89.0% vs strict grep across 50 rows. |
 | **2026-10-16 11:56:34** | [LLM Token Efficiency Snapshot](2026-10-16_115634_token_efficiency.md) | `qwen3.8-27b` | 4 scenarios | Up to 79.1% vs whole-file, 76.1% vs grep-replace across 50 rows. |
 | **2026-10-16 08:57:44** | [LLM Token Efficiency Snapshot](2026-10-16_085744_token_efficiency.md) | `qwen3.8-27b` | 4 scenarios | Up to 12.4% vs whole-file, 76.6% vs grep-replace across 50 rows. |
 | **2026-10-16 00:53:10** | [LLM Token Efficiency Snapshot](2026-10-16_005310_token_efficiency.md) | `qwen3.8-27b` | 4 scenarios | Up to 12.4% vs whole-file, 76.6% vs grep-replace across 50 rows. |

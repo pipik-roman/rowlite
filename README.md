@@ -153,8 +153,8 @@ Filter rows based on column values. Column names are matched flexibly (e.g. `ITE
 #### 2. Selecting Rows by Position (0-Based Indexing)
 Target rows by line position or paginate through large datasets using **0-based indexing** (matching standard programming language array slicing like `table[0]` and Python `.iloc`):
 
-* `--head <N>`, `-H <N>` : Get the first $N$ rows ($0 \dots N-1$).
-* `--tail <N>`, `-T <N>` : Get the last $N$ rows.
+* `--head [N]`, `-H [N]` : Get the first $N$ rows ($0 \dots N-1$). Defaults to 10 rows when count is omitted; custom values require `=` syntax (e.g. `--head=5` or `-H=5`).
+* `--tail [N]`, `-T [N]` : Get the last $N$ rows. Defaults to 10 rows when count is omitted; custom values require `=` syntax (e.g. `--tail=5` or `-T=5`).
 * `--index <spec>`, `-i <spec>` : Target specific 0-based rows (`0` for first row), lists (`"0,2,4"`), ranges (`"2..10"`), or stepped slices (`"0..20..2"`). Negative numbers count from the end (e.g. `"-1"` is the last row).
 * `--offset <O>` & `--limit <L>` : Skip $O$ rows (0-based) and take up to $L$ rows.
 * `--include-row-number` : Include 0-based row numbers (`#` column or `__row_index__` in JSON) in the output.
@@ -184,17 +184,17 @@ rowlite append tasks.md '{"task": "Deploy service"}' --if-checksum a3f8c9b1
 
 #### Examples
 ```powershell
-# 1. Get the first 5 high-priority tasks
-rowlite list tasks.md --where "Priority == High" --head 5
+# 1. Get the first 5 high-priority tasks (or omit count for default 10)
+rowlite list tasks.md --where "Priority == High" --head=5
 
 # 2. Get the second page of active items (10 per page)
 rowlite list tasks.md --where "status like active" --offset 10 --limit 10
 
 # 3. Inspect the last 3 completed tasks with row numbers
-rowlite list tasks.md --where "status == done" --tail 3 --include-row-number
+rowlite list tasks.md --where "status == done" --tail=3 --include-row-number
 
-# 4. Count active tasks up to a limit of 10
-rowlite count tasks.md --where "status == active" --head 10
+# 4. Count active tasks up to default limit of 10
+rowlite count tasks.md --where "status == active" --head
 
 # 5. Extract even-numbered rows across the table
 rowlite list tasks.md --index "0..50..2"

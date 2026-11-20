@@ -45,7 +45,7 @@ def extract_canonical_fixture(
                 frontmatter_block = content[: end_idx + 3] + "\n"
 
     # 2. Extract first N rows using rowlite list
-    cmd = [rowlite_bin, "list", source_path, "--head", str(num_rows), "--format", "md"]
+    cmd = [rowlite_bin, "list", source_path, f"--head={num_rows}", "--format", "md"]
     table_output = subprocess.check_output(cmd, text=True, encoding="utf-8")
 
     # 3. Write combined markdown file in UTF-8

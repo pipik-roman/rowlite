@@ -17,6 +17,9 @@ func DeleteWithOptions(
 	allowAll bool,
 	dryRun bool,
 ) (int, error) {
+	if err := posOpts.Validate(); err != nil {
+		return 0, err
+	}
 	// Step 1: Precondition check (Optimistic Concurrency Control)
 	if ifMatch != "" {
 		currentETag, err := ComputeFileETag(filePath)

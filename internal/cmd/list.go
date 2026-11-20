@@ -774,7 +774,7 @@ func NewListCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "list <file>",
 		Short: "List matching rows from table",
-		Args:  cobra.ExactArgs(1),
+		Args:  wrapArgsWithHeadTailGuard(cobra.ExactArgs(1)),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			filePath := args[0]
 
@@ -936,6 +936,9 @@ func NewListCmd() *cobra.Command {
 	cmd.Flags().IntVarP(&limitFlag, "limit", "l", 0, "Maximum number of rows to return")
 	cmd.Flags().BoolVar(&includeRowNumberFlag, "include-row-number", false, "Inject 0-based row index (__row_index__ / #) into output")
 	cmd.Flags().BoolVarP(&includeMetadataFlag, "include-metadata", "m", false, "Include ETag and summary metadata in output")
+
+	cmd.Flags().Lookup("head").NoOptDefVal = "10"
+	cmd.Flags().Lookup("tail").NoOptDefVal = "10"
 
 	return cmd
 }

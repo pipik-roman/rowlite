@@ -87,7 +87,7 @@ func TestListCmd_NoWrap_Flag(t *testing.T) {
 	listCmd := silenceCmd(cmd.NewListCmd())
 	var buf bytes.Buffer
 	listCmd.SetOut(&buf)
-	listCmd.SetArgs([]string{dbPath, "--format", "pretty", "--nowrap", "--head", "1"})
+	listCmd.SetArgs([]string{dbPath, "--format", "pretty", "--nowrap", "--head=1"})
 
 	if err := listCmd.Execute(); err != nil {
 		t.Fatalf("pretty nowrap failed: %v", err)
@@ -113,7 +113,7 @@ func TestListCmd_ExpandedCardView(t *testing.T) {
 	listCmd := silenceCmd(cmd.NewListCmd())
 	var buf bytes.Buffer
 	listCmd.SetOut(&buf)
-	listCmd.SetArgs([]string{dbPath, "-x", "--head", "2", "--max-width", "90"})
+	listCmd.SetArgs([]string{dbPath, "-x", "--head=2", "--max-width", "90"})
 
 	if err := listCmd.Execute(); err != nil {
 		t.Fatalf("expanded format failed: %v", err)
@@ -151,7 +151,7 @@ func TestListCmd_UnicodeDisplayWidthAlignment(t *testing.T) {
 		listCmd := silenceCmd(cmd.NewListCmd())
 		var buf bytes.Buffer
 		listCmd.SetOut(&buf)
-		listCmd.SetArgs([]string{dbPath, "--head", "10", "--format", "pretty", "--max-width", stringFromInt(maxWidth)})
+		listCmd.SetArgs([]string{dbPath, "--head=10", "--format", "pretty", "--max-width", stringFromInt(maxWidth)})
 
 		if err := listCmd.Execute(); err != nil {
 			t.Fatalf("pretty format (max-width %d) failed: %v", maxWidth, err)
@@ -227,7 +227,7 @@ func TestListCmd_PrettyNoWrap_UnicodeAlignment(t *testing.T) {
 	listCmd := silenceCmd(cmd.NewListCmd())
 	var buf bytes.Buffer
 	listCmd.SetOut(&buf)
-	listCmd.SetArgs([]string{dbPath, "--head", "10", "--format", "pretty", "--nowrap"})
+	listCmd.SetArgs([]string{dbPath, "--head=10", "--format", "pretty", "--nowrap"})
 
 	if err := listCmd.Execute(); err != nil {
 		t.Fatalf("pretty nowrap failed: %v", err)
@@ -321,7 +321,7 @@ func TestListCmd_ExpandedCardView_Unicode(t *testing.T) {
 	listCmd := silenceCmd(cmd.NewListCmd())
 	var buf bytes.Buffer
 	listCmd.SetOut(&buf)
-	listCmd.SetArgs([]string{dbPath, "--head", "10", "-x", "--max-width", "60"})
+	listCmd.SetArgs([]string{dbPath, "--head=10", "-x", "--max-width", "60"})
 
 	if err := listCmd.Execute(); err != nil {
 		t.Fatalf("expanded unicode list failed: %v", err)

@@ -628,7 +628,7 @@ func TestListAndCountPositionalOptions(t *testing.T) {
 	listCmd := silenceCmd(cmd.NewListCmd())
 	var buf bytes.Buffer
 	listCmd.SetOut(&buf)
-	listCmd.SetArgs([]string{dbPath, "--head", "2"})
+	listCmd.SetArgs([]string{dbPath, "--head=2"})
 	if err := listCmd.Execute(); err != nil {
 		t.Fatalf("head list failed: %v", err)
 	}
@@ -641,7 +641,7 @@ func TestListAndCountPositionalOptions(t *testing.T) {
 	listCmd = silenceCmd(cmd.NewListCmd())
 	buf.Reset()
 	listCmd.SetOut(&buf)
-	listCmd.SetArgs([]string{dbPath, "--tail", "2"})
+	listCmd.SetArgs([]string{dbPath, "--tail=2"})
 	if err := listCmd.Execute(); err != nil {
 		t.Fatalf("tail list failed: %v", err)
 	}
@@ -654,7 +654,7 @@ func TestListAndCountPositionalOptions(t *testing.T) {
 	listCmd = silenceCmd(cmd.NewListCmd())
 	buf.Reset()
 	listCmd.SetOut(&buf)
-	listCmd.SetArgs([]string{dbPath, "--head", "2", "--tail", "2"})
+	listCmd.SetArgs([]string{dbPath, "--head=2", "--tail=2"})
 	if err := listCmd.Execute(); err != nil {
 		t.Fatalf("head/tail partition list failed: %v", err)
 	}
@@ -719,7 +719,7 @@ func TestListAndCountPositionalOptions(t *testing.T) {
 	listCmd = silenceCmd(cmd.NewListCmd())
 	buf.Reset()
 	listCmd.SetOut(&buf)
-	listCmd.SetArgs([]string{dbPath, "--where", "status==active", "--head", "2"})
+	listCmd.SetArgs([]string{dbPath, "--where", "status==active", "--head=2"})
 	if err := listCmd.Execute(); err != nil {
 		t.Fatalf("where + head list failed: %v", err)
 	}
@@ -732,7 +732,7 @@ func TestListAndCountPositionalOptions(t *testing.T) {
 	listCmd = silenceCmd(cmd.NewListCmd())
 	buf.Reset()
 	listCmd.SetOut(&buf)
-	listCmd.SetArgs([]string{dbPath, "--head", "2", "--format", "json", "--include-row-number"})
+	listCmd.SetArgs([]string{dbPath, "--head=2", "--format", "json", "--include-row-number"})
 	if err := listCmd.Execute(); err != nil {
 		t.Fatalf("json with row number failed: %v", err)
 	}
@@ -745,7 +745,7 @@ func TestListAndCountPositionalOptions(t *testing.T) {
 	listCmd = silenceCmd(cmd.NewListCmd())
 	buf.Reset()
 	listCmd.SetOut(&buf)
-	listCmd.SetArgs([]string{dbPath, "--head", "1", "--format", "pretty", "--include-row-number"})
+	listCmd.SetArgs([]string{dbPath, "--head=1", "--format", "pretty", "--include-row-number"})
 	if err := listCmd.Execute(); err != nil {
 		t.Fatalf("pretty with row number failed: %v", err)
 	}
@@ -758,7 +758,7 @@ func TestListAndCountPositionalOptions(t *testing.T) {
 	countCmd := silenceCmd(cmd.NewCountCmd())
 	var countBuf bytes.Buffer
 	countCmd.SetOut(&countBuf)
-	countCmd.SetArgs([]string{dbPath, "--head", "3"})
+	countCmd.SetArgs([]string{dbPath, "--head=3"})
 	if err := countCmd.Execute(); err != nil {
 		t.Fatalf("count head failed: %v", err)
 	}
@@ -770,7 +770,7 @@ func TestListAndCountPositionalOptions(t *testing.T) {
 	countCmd = silenceCmd(cmd.NewCountCmd())
 	countBuf.Reset()
 	countCmd.SetOut(&countBuf)
-	countCmd.SetArgs([]string{dbPath, "--where", "status==active", "--head", "2"})
+	countCmd.SetArgs([]string{dbPath, "--where", "status==active", "--head=2"})
 	if err := countCmd.Execute(); err != nil {
 		t.Fatalf("count where+head failed: %v", err)
 	}
@@ -833,7 +833,7 @@ func TestFilterFirst_ExecutionOrder_DistinctFromPositionFirst(t *testing.T) {
 	listCmd := silenceCmd(cmd.NewListCmd())
 	var listBuf bytes.Buffer
 	listCmd.SetOut(&listBuf)
-	listCmd.SetArgs([]string{dbPath, "--where", "status==Pending", "--head", "2", "--include-row-number"})
+	listCmd.SetArgs([]string{dbPath, "--where", "status==Pending", "--head=2", "--include-row-number"})
 	if err := listCmd.Execute(); err != nil {
 		t.Fatalf("list failed: %v", err)
 	}
@@ -877,7 +877,7 @@ func TestFilterFirst_ExecutionOrder_DistinctFromPositionFirst(t *testing.T) {
 	countCmd := silenceCmd(cmd.NewCountCmd())
 	var countBuf bytes.Buffer
 	countCmd.SetOut(&countBuf)
-	countCmd.SetArgs([]string{dbPath, "--where", "status==Pending", "--head", "2"})
+	countCmd.SetArgs([]string{dbPath, "--where", "status==Pending", "--head=2"})
 	if err := countCmd.Execute(); err != nil {
 		t.Fatalf("count failed: %v", err)
 	}
@@ -1241,7 +1241,7 @@ func TestDeleteCmd_PositionalSlicing(t *testing.T) {
 	delCmd := silenceCmd(cmd.NewDeleteCmd())
 	var delBuf bytes.Buffer
 	delCmd.SetOut(&delBuf)
-	delCmd.SetArgs([]string{dbPath, "--head", "2", "--verbose"})
+	delCmd.SetArgs([]string{dbPath, "--head=2", "--verbose"})
 	if err := delCmd.Execute(); err != nil {
 		t.Fatalf("delete head failed: %v", err)
 	}

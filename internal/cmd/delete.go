@@ -24,7 +24,7 @@ func NewDeleteCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "delete <file>",
 		Short: "Delete matching rows from table (supports --where, positional slicing, and OCC)",
-		Args:  cobra.ExactArgs(1),
+		Args:  wrapArgsWithHeadTailGuard(cobra.ExactArgs(1)),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			filePath := args[0]
 
@@ -83,6 +83,9 @@ func NewDeleteCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&allFlag, "all", false, "Allow deleting all rows when no filter or positional selector is provided")
 	cmd.Flags().BoolVar(&dryRunFlag, "dry-run", false, "Preview the number of matching rows to delete without modifying the file")
 	cmd.Flags().BoolP("verbose", "v", false, "Print verbose confirmation message on success")
+
+	cmd.Flags().Lookup("head").NoOptDefVal = "10"
+	cmd.Flags().Lookup("tail").NoOptDefVal = "10"
 
 	return cmd
 }

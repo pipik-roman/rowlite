@@ -594,6 +594,9 @@ func (r *RingBuffer) Slice() MatchedRows {
 
 // ScanAndSelect parses table structure from disk and streams rows with predicate and positional pushdown.
 func ScanAndSelect(ctx context.Context, filePath string, filters []Filter, posOpts PositionalOptions) (TableConfig, MatchedRows, error) {
+	if err := posOpts.Validate(); err != nil {
+		return TableConfig{}, nil, err
+	}
 	file, err := os.Open(filePath)
 	if err != nil {
 		return TableConfig{}, nil, err
@@ -868,6 +871,9 @@ scanComplete:
 
 // SelectRowsStream evaluates filters and positional pushdown directly over in-memory rows.
 func SelectRowsStream(headers []string, rows [][]string, filters []Filter, posOpts PositionalOptions) (MatchedRows, error) {
+	if err := posOpts.Validate(); err != nil {
+		return nil, err
+	}
 	plan := PlanPushdown(posOpts)
 	if plan.Strategy == StrategyEarlyExit && plan.MaxMatches <= 0 {
 		return MatchedRows{}, nil

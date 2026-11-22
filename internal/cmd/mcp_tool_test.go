@@ -359,3 +359,36 @@ func TestMCPUpdate_JSONPrimitivesAndPrecision(t *testing.T) {
 		})
 	}
 }
+
+func TestNewMcpServer_Instructions(t *testing.T) {
+	ctx := context.Background()
+	server := NewMcpServer()
+	client := mcp.NewClient(&mcp.Implementation{
+		Name:    "test-instructions-client",
+		Version: "1.0.0",
+	}, nil)
+
+	t1, t2 := mcp.NewInMemoryTransports()
+	serverSession, err := server.Connect(ctx, t1, nil)
+	if err != nil {
+		t.Fatalf("server.Connect failed: %v", err)
+	}
+	defer serverSession.Close()
+
+	clientSession, err := client.Connect(ctx, t2, nil)
+	if err != nil {
+		t.Fatalf("client.Connect failed: %v", err)
+	}
+	defer clientSession.Close()
+
+	initResult := clientSession.InitializeResult()
+	if initResult == nil {
+		t.Fatalf("InitializeResult() returned nil")
+	}
+
+	expectedHint := "Column names match table headers; check structure if uncertain."
+	if !strings.Contains(initResult.Instructions, expectedHint) {
+		t.Errorf("expected shared MCP server instructions to contain %q, got: %q", expectedHint, initResult.Instructions)
+	}
+}
+

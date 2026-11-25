@@ -403,3 +403,44 @@ This note comes after the table and must remain intact.
 		t.Errorf("expected surviving rows not found:\n%s", fileStr)
 	}
 }
+
+func TestDeleteWithOptions_RelativeJournalPath(t *testing.T) {
+	tmpDir := t.TempDir()
+	subfolder := filepath.Join(tmpDir, "subfolder")
+	if err := os.MkdirAll(subfolder, 0755); err != nil {
+		t.Fatalf("failed to create subfolder: %v", err)
+	}
+
+	tablePath := filepath.Join(subfolder, "users.table.md")
+	initialContent := `---
+rowlite:
+  unique: [id]
+  journal_log: _journal/delete.log
+---
+| id | name |
+| --- | --- |
+| 1 | Alice |
+| 2 | Bob |
+`
+	if err := os.WriteFile(tablePath, []byte(initialContent), 0644); err != nil {
+		t.Fatalf("failed to write initial table: %v", err)
+	}
+
+	ctx := context.Background()
+	cnt, err := DeleteWithOptions(ctx, tablePath, []string{"id == 1"}, PositionalOptions{}, "", false, false)
+	if err != nil {
+		t.Fatalf("DeleteWithOptions failed: %v", err)
+	}
+	if cnt != 1 {
+		t.Errorf("expected 1 deleted row, got %d", cnt)
+	}
+
+	expectedJournal := filepath.Join(subfolder, "_journal", "delete.log")
+	data, err := os.ReadFile(expectedJournal)
+	if err != nil {
+		t.Fatalf("expected journal at %s, but read failed: %v", expectedJournal, err)
+	}
+	if !strings.Contains(string(data), "| DELETE | 1 |") {
+		t.Errorf("expected DELETE record in journal, got: %s", string(data))
+	}
+}

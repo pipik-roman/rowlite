@@ -638,3 +638,89 @@ rowlite:
 		}
 	})
 }
+
+func TestParseUpdateData_Primitives(t *testing.T) {
+	// Verify JSON with numbers, booleans, and null
+	input := `{"reactions": 4, "active": false, "cleared": null}`
+	res, err := ParseUpdateData(input)
+	if err != nil {
+		t.Fatalf("ParseUpdateData failed: %v", err)
+	}
+	if res["reactions"] != "4" {
+		t.Errorf("expected reactions='4', got %q", res["reactions"])
+	}
+	if res["active"] != "false" {
+		t.Errorf("expected active='false', got %q", res["active"])
+	}
+	// Critical bug fix: cleared must be empty string "", NOT "<nil>"
+	if res["cleared"] != "" {
+		t.Errorf("expected cleared='', got %q (must not be '<nil>')", res["cleared"])
+	}
+}
+
+func TestParseUpdateData_NumericPrecision(t *testing.T) {
+	// Verify large 64-bit integer (> 2^53 - 1) and large float (no scientific notation)
+	input := `{"big": 9007199254740993, "million": 1000000.0}`
+	res, err := ParseUpdateData(input)
+	if err != nil {
+		t.Fatalf("ParseUpdateData failed: %v", err)
+	}
+	if res["big"] != "9007199254740993" {
+		t.Errorf("expected big='9007199254740993', got %q", res["big"])
+	}
+	if res["million"] != "1000000" {
+		t.Errorf("expected million='1000000', got %q (must not be '1e+06')", res["million"])
+	}
+}
+
+func TestParseUpdateData_KeyValueFallback(t *testing.T) {
+	res, err := ParseUpdateData("status=active,priority=high")
+	if err != nil {
+		t.Fatalf("ParseUpdateData key-value fallback failed: %v", err)
+	}
+	if res["status"] != "active" || res["priority"] != "high" {
+		t.Errorf("unexpected key-value fallback result: %+v", res)
+	}
+}
+
+func TestUpdateWithOptions_RelativeJournalPath(t *testing.T) {
+	tmpDir := t.TempDir()
+	subfolder := filepath.Join(tmpDir, "subfolder")
+	if err := os.MkdirAll(subfolder, 0755); err != nil {
+		t.Fatalf("failed to create subfolder: %v", err)
+	}
+
+	tablePath := filepath.Join(subfolder, "users.table.md")
+	initialContent := `---
+rowlite:
+  unique: [id]
+  journal_log: _journal/update.log
+---
+| id | name | status |
+| --- | --- | --- |
+| 1 | Alice | pending |
+`
+	if err := os.WriteFile(tablePath, []byte(initialContent), 0644); err != nil {
+		t.Fatalf("failed to write initial table: %v", err)
+	}
+
+	ctx := context.Background()
+	cnt, err := UpdateWithOptions(ctx, tablePath, []string{"id == 1"}, PositionalOptions{}, map[string]string{
+		"status": "active",
+	}, "", false, false)
+	if err != nil {
+		t.Fatalf("UpdateWithOptions failed: %v", err)
+	}
+	if cnt != 1 {
+		t.Errorf("expected 1 updated row, got %d", cnt)
+	}
+
+	expectedJournal := filepath.Join(subfolder, "_journal", "update.log")
+	data, err := os.ReadFile(expectedJournal)
+	if err != nil {
+		t.Fatalf("expected journal at %s, but read failed: %v", expectedJournal, err)
+	}
+	if !strings.Contains(string(data), "| UPDATE | 1 |") {
+		t.Errorf("expected UPDATE record in journal, got: %s", string(data))
+	}
+}

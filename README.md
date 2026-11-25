@@ -118,8 +118,8 @@ rowlite mcp-setup --client copilot
 - `rowlite structure <file>` - Display column names, alignments, constraints, audit log mappings, and current ETag checksum.
 - `rowlite list <file> [--where "..."] [--head N] [--tail N] [--index "..."] [--offset O] [--limit L] [--format auto|pretty|md|json|csv|tsv] [--include-row-number] [--include-metadata]` - Query, filter, and slice rows.
 - `rowlite count <file> [--where "..."] [--head N] [--tail N] [--index "..."] [--offset O] [--limit L]` - Count queried, filtered, or sliced rows.
-- `rowlite append <file> [data-string] [--row '{"col1": "val1"}'] [--if-match "<etag>" | --if-checksum "<etag>" | --checksum "<etag>"]` - Append a row formatted as JSON or CSV (or via stdin), applying validations and optional OCC precondition.
-- `rowlite update <file> [data-string] [--where "..."] [--set "col=val"] [--data '{"col":"val"}'] [--index "..."] [--head N] [--tail N] [--all] [--dry-run] [--if-match "<etag>"]` - Update matching rows in-place (supports pre-state isolation, auto-audit stamping, OCC, and `--all` conditionless safety).
+- `rowlite append <file> [data-string] [--row '{"col1": "val1"}'] [--if-match "<etag>" | --if-checksum "<etag>" | --checksum "<etag>"]` - Append a row formatted as JSON (supporting native primitives: numbers, booleans, and null) or CSV (or via stdin), applying validations and optional OCC precondition.
+- `rowlite update <file> [data-string] [--where "..."] [--set "col=val"] [--data '{"col":"val"}'] [--index "..."] [--head N] [--tail N] [--all] [--dry-run] [--if-match "<etag>"]` - Update matching rows in-place (supports native JSON primitives, pre-state isolation, auto-audit stamping, OCC, and `--all` conditionless safety).
 - `rowlite delete <file> [--where "..."] [--head N] [--tail N] [--index "..."] [--offset O] [--limit L] [--all] [--dry-run] [--if-match "<etag>"]` - Delete matching rows from table (supports WHERE filters, positional slicing, change journaling, dry-run, OCC, and `--all` conditionless safety).
 - `rowlite sort <file> [--by "column:order,..."] [--trigger]` - Sort table in-place (optionally update frontmatter sort constraint permanently via `--trigger`).
 - `rowlite mcp-setup [--client <name>] [--scale global|workspace] [--dry-run]` - Register rowlite MCP server in AI client configuration files.
@@ -155,8 +155,8 @@ Filter rows based on column values. Column names are matched flexibly (e.g. `ITE
 #### 2. Selecting Rows by Position (0-Based Indexing)
 Target rows by line position or paginate through large datasets using **0-based indexing** (matching standard programming language array slicing like `table[0]` and Python `.iloc`):
 
-* `--head <N>`, `-H <N>` : Get the first $N$ rows ($0 \dots N-1$).
-* `--tail <N>`, `-T <N>` : Get the last $N$ rows.
+* `--head [N]`, `-H [N]` : Get the first $N$ rows ($0 \dots N-1$). Defaults to 10 rows when count is omitted; custom values require `=` syntax (e.g. `--head=5` or `-H=5`).
+* `--tail [N]`, `-T [N]` : Get the last $N$ rows. Defaults to 10 rows when count is omitted; custom values require `=` syntax (e.g. `--tail=5` or `-T=5`).
 * `--index <spec>`, `-i <spec>` : Target specific 0-based rows (`0` for first row), lists (`"0,2,4"`), ranges (`"2..10"`), or stepped slices (`"0..20..2"`). Negative numbers count from the end (e.g. `"-1"` is the last row).
 * `--offset <O>` & `--limit <L>` : Skip $O$ rows (0-based) and take up to $L$ rows.
 * `--include-row-number` : Include 0-based row numbers (`#` column or `__row_index__` in JSON) in the output.
@@ -186,17 +186,17 @@ rowlite append tasks.md '{"task": "Deploy service"}' --if-checksum a3f8c9b1
 
 #### Examples
 ```powershell
-# 1. Get the first 5 high-priority tasks
-rowlite list tasks.md --where "Priority == High" --head 5
+# 1. Get the first 5 high-priority tasks (or omit count for default 10)
+rowlite list tasks.md --where "Priority == High" --head=5
 
 # 2. Get the second page of active items (10 per page)
 rowlite list tasks.md --where "status like active" --offset 10 --limit 10
 
 # 3. Inspect the last 3 completed tasks with row numbers
-rowlite list tasks.md --where "status == done" --tail 3 --include-row-number
+rowlite list tasks.md --where "status == done" --tail=3 --include-row-number
 
-# 4. Count active tasks up to a limit of 10
-rowlite count tasks.md --where "status == active" --head 10
+# 4. Count active tasks up to default limit of 10
+rowlite count tasks.md --where "status == active" --head
 
 # 5. Extract even-numbered rows across the table
 rowlite list tasks.md --index "0..50..2"
@@ -235,17 +235,19 @@ When AI coding assistants and autonomous agents manipulate Markdown tables, stan
 
 <div align="center">
   <img src="docs/assets/token-efficiency-tokens.png" alt="AI Agent Token Efficiency Benchmark" width="100%" style="max-width: 900px; border-radius: 8px;" />
-  <p><em>Total trajectory token footprint across 50 rows comparing Whole-File, Targeted Grep/Replace, and Rowlite MCP.</em></p>
+  <p><em>Figure 1: Trajectory token breakdown (prompt vs. output + reasoning) across four table operations.</em></p>
   <img src="docs/assets/token-efficiency-latency.png" alt="AI Agent Execution Latency Benchmark" width="100%" style="max-width: 900px; border-radius: 8px; margin-top: 14px;" />
-  <p><em>Wall-clock turn latency and server reliability across 50 rows on NVIDIA DGX Spark architecture.</em></p>
+  <p><em>Figure 2: Wall-clock turn latency on NVIDIA DGX Spark architecture across the same four operations.</em></p>
 </div>
 
-| Operational Scenario | Whole-File Baseline | Targeted Grep/Replace | Rowlite Native MCP | Savings vs Whole | Savings vs Grep | Impact |
+| Operational Scenario | Whole-File | Grep+Fallback† | Strict Grep | Rowlite Native MCP | vs Strict Grep | Impact |
 | :--- | :---: | :---: | :---: | :---: | :---: | :--- |
-| **Point Update (by Key)** | 13,132 tok (38.3s) | 8,789 tok (7.1s) | **2,800 tok (4.1s)** | **-78.7%** | **-68.1%** | **9.3x faster**, zero formatting drift |
-| **Batch Update (Multi-Row)** | 13,265 tok (39.1s) | 11,644 tok (23.1s) | **2,779 tok (3.6s)** | **-79.1%** | **-76.1%** | **6.4x faster**, atomic multi-row mutation |
-| **Auto-Increment Append** | 13,422 tok (42.7s) | 8,912 tok (9.6s) | **4,598 tok (7.1s)** | **-65.7%** | **-48.4%** | Monotonic surrogate key, auto-audit stamp |
-| **Bounded Slicing Query** | 4,271 tok (6.1s) | 4,752 tok (5.1s) | **6,307 tok (7.1s)** | -47.7% | -32.7% | Structured schema filtering |
+| **Batch Update (Multi-Row)** | 13,275 tok (39.1s) | 11,681 tok (22.6s) | 25,108 tok (28.7s) | **2,757 tok (3.1s)** | **-89.0%** | **9.3× faster**, atomic multi-row mutation |
+| **Auto-Increment Append** | 13,346 tok (39.1s) | 8,880 tok (8.1s) | 17,135 tok (19.6s) | **4,485 tok (5.6s)** | **-73.8%** | **3.5× faster**, surrogate key + auto-audit |
+| **Point Update (by Key)** | 13,047 tok (36.8s) | 8,585 tok (5.1s) | 8,003 tok (7.1s) | **2,768 tok (4.1s)** | **-65.4%** | **1.7× faster**, zero formatting drift |
+| **Bounded Slicing Query** | 4,183 tok (4.1s) | 4,755 tok (4.1s) | **1,937 tok (3.6s)** | 6,310 tok (7.1s) | +225.8% | Structured schema filtering (grep wins small reads) |
+
+> `†` In all four scenarios above, the Grep+Fallback arm skipped `grep_search` and read the entire file via `read_file` on Turn 1. Full 4-arm results (`qwen3.8-27b` on DGX Spark, 50 rows) are archived in the [Latest Snapshot](benchmarks/2026-11-12_140006_token_efficiency.md).
 
 > Complete benchmark methodology, historical snapshots, and reproduction instructions are available in the [Token Efficiency Benchmark Guide](benchmarks/token_efficiency/README.md) and [Historical Archive](benchmarks/README.md).
 

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strconv"
@@ -796,8 +797,31 @@ func migrateJournalIfNeeded(journalPath string) error {
 	return nil
 }
 
+// ResolveJournalPath computes the target filesystem path for a journal log file.
+// If journalLog is empty, it returns "".
+// If journalLog is absolute, it returns the cleaned absolute path.
+// If journalLog is relative, it resolves it relative to the directory containing tableFilePath.
+func ResolveJournalPath(tableFilePath, journalLog string) string {
+	if journalLog == "" {
+		return ""
+	}
+	cleaned := filepath.FromSlash(journalLog)
+	if filepath.IsAbs(cleaned) {
+		return filepath.Clean(cleaned)
+	}
+	baseDir := filepath.Dir(tableFilePath)
+	return filepath.Clean(filepath.Join(baseDir, cleaned))
+}
+
 // WriteJournalRecord logs operation details into an append-only journal file with 4 columns
 func WriteJournalRecord(ctx context.Context, journalPath string, op string, rowKey string, payload map[string]string) error {
+	dir := filepath.Dir(journalPath)
+	if dir != "" && dir != "." {
+		if err := os.MkdirAll(dir, 0755); err != nil {
+			return fmt.Errorf("failed to create journal directory %q: %w", dir, err)
+		}
+	}
+
 	_ = migrateJournalIfNeeded(journalPath)
 
 	timestamp := time.Now().Format(timestampFormat)
@@ -1043,24 +1067,10 @@ func ParseInputData(cfg TableConfig, input string) ([]map[string]string, error) 
 		}
 	}
 
-	// Check if JSON object
-	if strings.HasPrefix(trimmed, "{") && strings.HasSuffix(trimmed, "}") {
-		var row map[string]string
-		err := json.Unmarshal([]byte(trimmed), &row)
-		if err != nil {
-			return nil, fmt.Errorf("invalid row JSON: %w", err)
-		}
-		return []map[string]string{row}, nil
-	}
-
-	// Check if JSON array
-	if strings.HasPrefix(trimmed, "[") && strings.HasSuffix(trimmed, "]") {
-		var rows []map[string]string
-		err := json.Unmarshal([]byte(trimmed), &rows)
-		if err != nil {
-			return nil, fmt.Errorf("invalid rows JSON array: %w", err)
-		}
-		return rows, nil
+	// Check if JSON object or array
+	if (strings.HasPrefix(trimmed, "{") && strings.HasSuffix(trimmed, "}")) ||
+		(strings.HasPrefix(trimmed, "[") && strings.HasSuffix(trimmed, "]")) {
+		return ParseJSONRows(trimmed)
 	}
 
 	// Treat as CSV

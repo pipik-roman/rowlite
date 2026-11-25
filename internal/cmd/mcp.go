@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"log"
 	"os"
@@ -102,6 +103,36 @@ func parseIndexArg(raw any) string {
 	}
 }
 
+// coerceMCPMapArg extracts a JSON object field (e.g. "row" or "set") from raw
+// MCP tool arguments using token-preserving json.Decoder.UseNumber() decoding so
+// 64-bit integers (> 2^53 - 1) do not lose precision through float64 unmarshaling.
+// Falls back to the pre-unmarshaled map when raw wire arguments are unavailable.
+func coerceMCPMapArg(req *mcp.CallToolRequest, field string, fallback map[string]any) (map[string]string, error) {
+	if req != nil && req.Params != nil && len(req.Params.Arguments) > 0 {
+		var envelope map[string]json.RawMessage
+		if err := json.Unmarshal(req.Params.Arguments, &envelope); err == nil {
+			rawField, ok := envelope[field]
+			if !ok {
+				for k, v := range envelope {
+					if strings.EqualFold(k, field) {
+						rawField = v
+						ok = true
+						break
+					}
+				}
+			}
+			if ok {
+				trimmed := strings.TrimSpace(string(rawField))
+				if trimmed == "" || trimmed == "null" {
+					return core.CoerceRow(fallback)
+				}
+				return core.ParseJSONRow(trimmed)
+			}
+		}
+	}
+	return core.CoerceRow(fallback)
+}
+
 // NewMcpServer constructs the Rowlite MCP server with minimal AI-first tool schemas
 // and shared server-level instructions to avoid per-tool description bloat.
 func NewMcpServer() *mcp.Server {
@@ -109,7 +140,7 @@ func NewMcpServer() *mcp.Server {
 		Name:    "rowlite",
 		Version: Version,
 	}, &mcp.ServerOptions{
-		Instructions: "Markdown GFM table engine. Filter syntax for 'where': 'Col == val' (operators: ==, !=, like, regex). Sort syntax: 'Col:asc' or 'Col:desc'.",
+		Instructions: "Markdown GFM table engine. Filter syntax for 'where': 'Col == val' (operators: ==, !=, like, regex). Sort syntax: 'Col:asc' or 'Col:desc'. Cell values in 'row'/'set' must be flat scalars (string, number, bool, null).",
 	})
 
 	cache := NewTableConfigCache()
@@ -294,14 +325,18 @@ func NewMcpServer() *mcp.Server {
 	})
 
 	type AppendRowArgs struct {
-		File string            `json:"file"`
-		Row  map[string]string `json:"row"`
+		File string         `json:"file"`
+		Row  map[string]any `json:"row"`
 	}
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        "rowlite_append",
 		Description: "Append a row to a Markdown table",
 	}, func(ctx context.Context, req *mcp.CallToolRequest, args AppendRowArgs) (*mcp.CallToolResult, any, error) {
-		if err := core.AppendRowWithOptions(ctx, args.File, args.Row, ""); err != nil {
+		coercedRow, err := coerceMCPMapArg(req, "row", args.Row)
+		if err != nil {
+			return nil, nil, err
+		}
+		if err := core.AppendRowWithOptions(ctx, args.File, coercedRow, ""); err != nil {
 			return nil, nil, err
 		}
 		cache.Invalidate(args.File)
@@ -313,10 +348,10 @@ func NewMcpServer() *mcp.Server {
 	})
 
 	type UpdateRowsArgs struct {
-		File  string            `json:"file"`
-		Where []string          `json:"where,omitempty"`
-		Index any               `json:"index,omitempty" jsonschema:"0-based index or range (e.g. 0, '2..5')"`
-		Set   map[string]string `json:"set"`
+		File  string         `json:"file"`
+		Where []string       `json:"where,omitempty"`
+		Index any            `json:"index,omitempty" jsonschema:"0-based index or range (e.g. 0, '2..5')"`
+		Set   map[string]any `json:"set"`
 	}
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        "rowlite_update",
@@ -326,7 +361,12 @@ func NewMcpServer() *mcp.Server {
 			Index: parseIndexArg(args.Index),
 		}
 
-		count, err := core.UpdateWithOptions(ctx, args.File, args.Where, posOpts, args.Set, "", false, false)
+		coercedSet, err := coerceMCPMapArg(req, "set", args.Set)
+		if err != nil {
+			return nil, nil, err
+		}
+
+		count, err := core.UpdateWithOptions(ctx, args.File, args.Where, posOpts, coercedSet, "", false, false)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -452,4 +492,3 @@ func NewMcpCmd() *cobra.Command {
 
 	return cmd
 }
-

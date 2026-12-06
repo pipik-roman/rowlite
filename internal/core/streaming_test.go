@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -500,4 +501,89 @@ rowlite:
 		t.Errorf("expected error message to contain %q, got: %v", "table updated successfully but journal logging failed:", err)
 	}
 }
+
+func TestScanAndSelect_PreBoundFiltering(t *testing.T) {
+	tmpDir := t.TempDir()
+
+	t.Run("fail-fast on invalid column name even for empty table file", func(t *testing.T) {
+		filePath := filepath.Join(tmpDir, "empty_table.md")
+		content := `| ID | Task | Status |
+| --- | --- | --- |
+`
+		if err := os.WriteFile(filePath, []byte(content), 0644); err != nil {
+			t.Fatalf("failed to write test file: %v", err)
+		}
+
+		filters := []core.Filter{
+			{Column: "NonExistentColumn", Operator: "==", Value: "some_val"},
+		}
+
+		_, _, err := core.ScanAndSelect(context.Background(), filePath, filters, core.PositionalOptions{})
+		if err == nil {
+			t.Fatalf("expected ScanAndSelect to fail fast on invalid filter column even with 0 data rows, got nil")
+		}
+		if !strings.Contains(err.Error(), `column "NonExistentColumn" not found`) {
+			t.Errorf("expected error to mention 'column \"NonExistentColumn\" not found', got: %v", err)
+		}
+	})
+
+	t.Run("zero-match query preserves canonical GFM headers (Option C)", func(t *testing.T) {
+		filePath := filepath.Join(tmpDir, "table_pos.md")
+		content := `| ID | Task | Status |
+| --- | --- | --- |
+| 1 | Task A | TODO |
+| 2 | Task B | DONE |
+`
+		if err := os.WriteFile(filePath, []byte(content), 0644); err != nil {
+			t.Fatalf("failed to write test file: %v", err)
+		}
+
+		filters := []core.Filter{
+			{Column: "Task", Operator: "==", Value: "NonExistentTask"},
+		}
+
+		cfg, matchedRows, err := core.ScanAndSelect(context.Background(), filePath, filters, core.PositionalOptions{})
+		if err != nil {
+			t.Fatalf("unexpected error on valid zero-match filter: %v", err)
+		}
+		if len(matchedRows) != 0 {
+			t.Errorf("expected 0 matched rows, got %d", len(matchedRows))
+		}
+		expectedHeaders := []string{"ID", "Task", "Status"}
+		if !reflect.DeepEqual(cfg.Headers, expectedHeaders) {
+			t.Errorf("expected headers %v to be preserved on zero-match query, got %v", expectedHeaders, cfg.Headers)
+		}
+	})
+}
+
+func TestSelectRowsStream_PreBoundFiltering(t *testing.T) {
+	headers := []string{"ID", "Category Name", "Priority"}
+	rows := [][]string{} // 0 in-memory rows
+
+	t.Run("fail-fast on invalid column name with empty rows slice", func(t *testing.T) {
+		filters := []core.Filter{
+			{Column: "BadCol", Operator: "==", Value: "val"},
+		}
+
+		_, err := core.SelectRowsStream(headers, rows, filters, core.PositionalOptions{})
+		if err == nil {
+			t.Fatalf("expected SelectRowsStream to fail fast on invalid filter column even with 0 in-memory rows, got nil")
+		}
+		if !strings.Contains(err.Error(), `column "BadCol" not found`) {
+			t.Errorf("expected error to mention column 'BadCol' not found, got: %v", err)
+		}
+	})
+
+	t.Run("fail-fast on invalid regex syntax before evaluating any rows", func(t *testing.T) {
+		filters := []core.Filter{
+			{Column: "ID", Operator: "regex", Value: "[invalid_unclosed"},
+		}
+
+		_, err := core.SelectRowsStream(headers, rows, filters, core.PositionalOptions{})
+		if err == nil {
+			t.Fatalf("expected SelectRowsStream to fail fast on invalid regex syntax, got nil")
+		}
+	})
+}
+
 

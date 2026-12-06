@@ -1030,3 +1030,75 @@ func TestWriteJournalRecord_LazyDirectoryCreation(t *testing.T) {
 	}
 }
 
+func TestResolveColumn_ActionableError(t *testing.T) {
+	headers := []string{"Task ID", "Category Name", "Priority Level"}
+
+	t.Run("single match remediation with actionable syntax and suggestion", func(t *testing.T) {
+		idx, name, err := core.ResolveColumn(headers, "Category")
+		if err == nil {
+			t.Fatalf("expected error for non-canonical column 'Category', got idx=%d, name=%q", idx, name)
+		}
+		errMsg := err.Error()
+
+		// 1. Must contain "Did you mean"
+		if !strings.Contains(errMsg, `column "Category" not found. Did you mean "Category Name"?`) {
+			t.Errorf("expected error to contain Did you mean suggestion, got: %q", errMsg)
+		}
+
+		// 2. Must contain explicit actionable remediation command/hint
+		if !strings.Contains(errMsg, "Use exact column name: Category Name") {
+			t.Errorf("expected error to contain 'Use exact column name: Category Name', got: %q", errMsg)
+		}
+
+		// 3. Must contain available columns
+		if !strings.Contains(errMsg, "Available columns: [Task ID, Category Name, Priority Level]") {
+			t.Errorf("expected error to list available columns, got: %q", errMsg)
+		}
+	})
+
+	t.Run("multi-candidate tie formatting", func(t *testing.T) {
+		tieHeaders := []string{"Category Name", "Category Code", "Status"}
+		_, _, err := core.ResolveColumn(tieHeaders, "Category")
+		if err == nil {
+			t.Fatalf("expected error for ambiguous 'Category', got nil")
+		}
+		errMsg := err.Error()
+		expectedTie := `column "Category" not found. Did you mean "Category Name" or "Category Code"?`
+		if !strings.Contains(errMsg, expectedTie) {
+			t.Errorf("expected multi-candidate tie error %q, got: %q", expectedTie, errMsg)
+		}
+	})
+
+	t.Run("negative control - completely unknown column omits Did you mean and remediation", func(t *testing.T) {
+		_, _, err := core.ResolveColumn(headers, "xyz_unknown")
+		if err == nil {
+			t.Fatalf("expected error for 'xyz_unknown', got nil")
+		}
+		errMsg := err.Error()
+		if strings.Contains(errMsg, "Did you mean") {
+			t.Errorf("unexpected 'Did you mean' for disjoint query: %q", errMsg)
+		}
+		if strings.Contains(errMsg, "Use exact column name:") {
+			t.Errorf("unexpected 'Use exact column name:' for disjoint query: %q", errMsg)
+		}
+		if !strings.Contains(errMsg, "Available columns: [Task ID, Category Name, Priority Level]") {
+			t.Errorf("expected error to list available columns, got: %q", errMsg)
+		}
+	})
+
+	t.Run("backward compatibility - typo suggestion formatting", func(t *testing.T) {
+		_, _, err := core.ResolveColumn(headers, "categoryy")
+		if err == nil {
+			t.Fatalf("expected error for 'categoryy', got nil")
+		}
+		errMsg := err.Error()
+		if !strings.Contains(errMsg, `column "categoryy" not found. Did you mean "Category Name"?`) {
+			t.Errorf("expected typo suggestion for 'categoryy', got: %q", errMsg)
+		}
+		if !strings.Contains(errMsg, "Use exact column name: Category Name") {
+			t.Errorf("expected actionable remediation hint, got: %q", errMsg)
+		}
+	})
+}
+
+

@@ -175,6 +175,16 @@ type Filter struct {
 	Value    string
 }
 
+// BoundFilter holds a pre-resolved column index and pre-compiled regex/case predicates for efficient row evaluation.
+type BoundFilter struct {
+	ColIdx        int
+	CanonicalName string
+	Operator      string
+	Value         string
+	ValueLower    string
+	Regex         *regexp.Regexp
+}
+
 // ParseFilter parses a WHERE condition like "priority==high"
 func ParseFilter(expr string) (Filter, error) {
 	var col, op, val string
@@ -219,58 +229,116 @@ func ParseFilters(whereClauses []string) ([]Filter, error) {
 	return filters, nil
 }
 
-// EvaluateFilter checks if a row cell matches the filter
+// CompileFilters pre-resolves column indices, validates operators, and pre-compiles regex patterns.
+// It fails fast if any column name is invalid or if a regex pattern fails to compile.
+func CompileFilters(headers []string, filters []Filter) ([]BoundFilter, error) {
+	if len(filters) == 0 {
+		return nil, nil
+	}
+	bound := make([]BoundFilter, 0, len(filters))
+	for _, f := range filters {
+		colIdx, canonicalName, err := ResolveColumn(headers, f.Column)
+		if err != nil {
+			return nil, err
+		}
+		bf := BoundFilter{
+			ColIdx:        colIdx,
+			CanonicalName: canonicalName,
+			Operator:      f.Operator,
+			Value:         f.Value,
+		}
+		switch f.Operator {
+		case "==", "!=":
+			// No pre-computation needed
+		case "like":
+			bf.ValueLower = strings.ToLower(f.Value)
+		case "regex":
+			re, err := regexp.Compile(f.Value)
+			if err != nil {
+				return nil, fmt.Errorf("invalid regex %q: %w", f.Value, err)
+			}
+			bf.Regex = re
+		default:
+			return nil, fmt.Errorf("unknown operator %q", f.Operator)
+		}
+		bound = append(bound, bf)
+	}
+	return bound, nil
+}
+
+// EvaluateBoundFilter checks if a row cell matches a pre-bound filter in O(1) without heap allocations.
+func EvaluateBoundFilter(row []string, bf *BoundFilter) bool {
+	if bf.ColIdx >= len(row) {
+		return false
+	}
+	cellValue := row[bf.ColIdx]
+	switch bf.Operator {
+	case "==":
+		return cellValue == bf.Value
+	case "!=":
+		return cellValue != bf.Value
+	case "like":
+		return strings.Contains(strings.ToLower(cellValue), bf.ValueLower)
+	case "regex":
+		if bf.Regex == nil {
+			return false
+		}
+		return bf.Regex.MatchString(cellValue)
+	default:
+		return false
+	}
+}
+
+// MatchesRowBound evaluates whether a row satisfies all pre-compiled filters (AND logic).
+func MatchesRowBound(row []string, filters []BoundFilter) bool {
+	for i := range filters {
+		if !EvaluateBoundFilter(row, &filters[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+// EvaluateFilter checks if a row cell matches the filter.
 func EvaluateFilter(headers []string, row []string, filter Filter) (bool, error) {
-	colIdx, _, err := ResolveColumn(headers, filter.Column)
+	bound, err := CompileFilters(headers, []Filter{filter})
 	if err != nil {
 		return false, err
 	}
-	if colIdx >= len(row) {
-		return false, nil
-	}
-
-	cellValue := row[colIdx]
-	switch filter.Operator {
-	case "==":
-		return cellValue == filter.Value, nil
-	case "!=":
-		return cellValue != filter.Value, nil
-	case "like":
-		return strings.Contains(strings.ToLower(cellValue), strings.ToLower(filter.Value)), nil
-	case "regex":
-		re, err := regexp.Compile(filter.Value)
-		if err != nil {
-			return false, fmt.Errorf("invalid regex %q: %w", filter.Value, err)
-		}
-		return re.MatchString(cellValue), nil
-	default:
-		return false, fmt.Errorf("unknown operator %q", filter.Operator)
-	}
+	return EvaluateBoundFilter(row, &bound[0]), nil
 }
 
 // MatchesRow evaluates whether a single row satisfies all provided filters (AND logic).
 func MatchesRow(headers []string, row []string, filters []Filter) (bool, error) {
-	for _, flt := range filters {
-		m, err := EvaluateFilter(headers, row, flt)
-		if err != nil {
-			return false, err
-		}
-		if !m {
-			return false, nil
-		}
+	if len(filters) == 0 {
+		return true, nil
 	}
-	return true, nil
+	bound, err := CompileFilters(headers, filters)
+	if err != nil {
+		return false, err
+	}
+	return MatchesRowBound(row, bound), nil
 }
 
 // SelectRows scans rows and returns all rows that match the filters along with their 0-based table indices.
 func SelectRows(headers []string, rows [][]string, filters []Filter) (MatchedRows, error) {
+	if len(filters) == 0 {
+		matches := make(MatchedRows, len(rows))
+		for i, row := range rows {
+			matches[i] = MatchedRow{
+				Index: i,
+				Row:   row,
+			}
+		}
+		return matches, nil
+	}
+	bound, err := CompileFilters(headers, filters)
+	if err != nil {
+		return nil, err
+	}
 	var matches MatchedRows
 	for i, row := range rows {
-		matched, err := MatchesRow(headers, row, filters)
-		if err != nil {
-			return nil, err
-		}
-		if matched {
+		if MatchesRowBound(row, bound) {
 			matches = append(matches, MatchedRow{
 				Index: i,
 				Row:   row,
@@ -1409,9 +1477,18 @@ func ResolveColumn(headers []string, target string) (int, string, error) {
 	// 4. Failed: Return error with fuzzy suggestions and available columns
 	suggestion := getFuzzySuggestion(headers, target)
 	if suggestion != "" {
+		if strings.HasPrefix(suggestion, `"`) && strings.Contains(suggestion, `" or `) {
+			return -1, "", fmt.Errorf(
+				"column %q not found. Did you mean %s?\nAvailable columns: [%s]",
+				target,
+				suggestion,
+				strings.Join(headers, ", "),
+			)
+		}
 		return -1, "", fmt.Errorf(
-			"column %q not found. Did you mean %q?\nAvailable columns: [%s]",
+			"column %q not found. Did you mean %q?\nUse exact column name: %s\nAvailable columns: [%s]",
 			target,
+			suggestion,
 			suggestion,
 			strings.Join(headers, ", "),
 		)
@@ -1425,18 +1502,102 @@ func ResolveColumn(headers []string, target string) (int, string, error) {
 }
 
 func getFuzzySuggestion(headers []string, target string) string {
-	targetLower := strings.ToLower(target)
-	bestDist := 3 // max edit distance threshold
-	var bestMatch string
+	trimmed := strings.TrimSpace(target)
+	targetLower := strings.ToLower(trimmed)
+	if targetLower == "" {
+		return ""
+	}
+
+	// 1. Check for discrete word-token matches
+	var tokenMatches []string
 	for _, h := range headers {
 		hLower := strings.ToLower(h)
-		dist := levenshtein(targetLower, hLower)
-		if dist < bestDist {
-			bestDist = dist
-			bestMatch = h
+		tokens := strings.FieldsFunc(hLower, func(r rune) bool {
+			return r == ' ' || r == '_' || r == '-'
+		})
+		for _, tok := range tokens {
+			if tok == targetLower {
+				tokenMatches = append(tokenMatches, h)
+				break
+			}
 		}
 	}
-	return bestMatch
+	if len(tokenMatches) == 1 {
+		return tokenMatches[0]
+	} else if len(tokenMatches) > 1 {
+		return formatMultipleSuggestions(tokenMatches)
+	}
+
+	// 2. Substring containment check if target is at least 3 chars
+	if len(targetLower) >= 3 {
+		var subMatches []string
+		for _, h := range headers {
+			if strings.Contains(strings.ToLower(h), targetLower) {
+				subMatches = append(subMatches, h)
+			}
+		}
+		if len(subMatches) == 1 {
+			return subMatches[0]
+		} else if len(subMatches) > 1 {
+			return formatMultipleSuggestions(subMatches)
+		}
+	}
+
+	// 3. Dynamic Levenshtein distance scaling: threshold = max(2, len/3)
+	threshold := len(trimmed) / 3
+	if threshold < 2 {
+		threshold = 2
+	}
+	bestDist := threshold + 1
+	var bestMatches []string
+
+	for _, h := range headers {
+		hLower := strings.ToLower(h)
+		minDist := levenshtein(targetLower, hLower)
+
+		tokens := strings.FieldsFunc(hLower, func(r rune) bool {
+			return r == ' ' || r == '_' || r == '-'
+		})
+		for _, tok := range tokens {
+			d := levenshtein(targetLower, tok)
+			if d < minDist {
+				minDist = d
+			}
+		}
+
+		if minDist <= threshold {
+			if minDist < bestDist {
+				bestDist = minDist
+				bestMatches = []string{h}
+			} else if minDist == bestDist {
+				bestMatches = append(bestMatches, h)
+			}
+		}
+	}
+
+	if len(bestMatches) == 1 {
+		return bestMatches[0]
+	} else if len(bestMatches) > 1 {
+		return formatMultipleSuggestions(bestMatches)
+	}
+	return ""
+}
+
+func formatMultipleSuggestions(matches []string) string {
+	if len(matches) == 0 {
+		return ""
+	}
+	if len(matches) == 1 {
+		return fmt.Sprintf("%q", matches[0])
+	}
+	quoted := make([]string, len(matches))
+	for i, m := range matches {
+		quoted[i] = fmt.Sprintf("%q", m)
+	}
+	if len(quoted) == 2 {
+		return fmt.Sprintf("%s or %s", quoted[0], quoted[1])
+	}
+	return strings.Join(quoted[:len(quoted)-1], ", ") + " or " + quoted[len(quoted)-1]
 }
 
 func levenshtein(s, t string) int {

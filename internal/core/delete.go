@@ -62,6 +62,11 @@ func DeleteWithOptions(
 	}
 
 	// Step 6: Determine pushdown strategy (Single-Pass vs Two-Pass)
+	boundFilters, err := CompileFilters(cfg.Headers, filters)
+	if err != nil {
+		return 0, err
+	}
+
 	plan := PlanPushdown(posOpts)
 
 	// Single-Pass execution for forward queries (StrategyEarlyExit, StrategyAll)
@@ -77,10 +82,7 @@ func DeleteWithOptions(
 				return []RowAction{{Type: ActionKeep}}, nil
 			}
 
-			matched, err := MatchesRow(cfg.Headers, cells, filters)
-			if err != nil {
-				return nil, err
-			}
+			matched := MatchesRowBound(cells, boundFilters)
 
 			if matched {
 				isTargeted := plan.MatchesTarget(matchCount)

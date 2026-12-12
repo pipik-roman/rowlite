@@ -908,14 +908,18 @@ func InitTable(ctx context.Context, filePath string, columns []string, cfg Table
 	cfg.Alignments = alignments
 	frontmatterStr := SerializeConfig(cfg)
 
-	tempPath := filePath + ".tmp"
-	tempFile, err := os.OpenFile(tempPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0644)
+	tempFile, tempPath, err := createAtomicTempFile(filePath, 0644)
 	if err != nil {
 		return err
 	}
+	renamed := false
 	defer func() {
-		tempFile.Close()
-		os.Remove(tempPath)
+		if tempFile != nil {
+			_ = tempFile.Close()
+		}
+		if !renamed {
+			_ = os.Remove(tempPath)
+		}
 	}()
 
 	writer := bufio.NewWriter(tempFile)
@@ -980,9 +984,16 @@ func InitTable(ctx context.Context, filePath string, columns []string, cfg Table
 	if err != nil {
 		return err
 	}
-	tempFile.Close()
+	if err := tempFile.Close(); err != nil {
+		return err
+	}
+	tempFile = nil
 
-	return os.Rename(tempPath, filePath)
+	if err := os.Rename(tempPath, filePath); err != nil {
+		return err
+	}
+	renamed = true
+	return nil
 }
 
 // ParseInputData parses a string as JSON or CSV into a list of row maps based on headers

@@ -738,6 +738,11 @@ func ScanAndSelect(ctx context.Context, filePath string, filters []Filter, posOp
 	}
 
 	// Step 2: Stream table rows with predicate and positional pushdown
+	compiled, err := compileFilters(headers, filters)
+	if err != nil {
+		return TableConfig{}, nil, err
+	}
+
 	plan := PlanPushdown(posOpts)
 	if plan.Strategy == StrategyEarlyExit && plan.MaxMatches <= 0 {
 		return cfg, MatchedRows{}, nil
@@ -771,12 +776,7 @@ func ScanAndSelect(ctx context.Context, filePath string, filters []Filter, posOp
 			return TableConfig{}, nil, fmt.Errorf("inconsistent column count: row has %d columns, expected %d", len(cells), len(headers))
 		}
 
-		matched, err := MatchesRow(headers, cells, filters)
-		if err != nil {
-			return TableConfig{}, nil, err
-		}
-
-		if matched {
+		if matchesCompiledRow(cells, compiled) {
 			rowItem := MatchedRow{
 				Index: physicalRowIdx,
 				Row:   cells,
@@ -865,6 +865,11 @@ scanComplete:
 
 // SelectRowsStream evaluates filters and positional pushdown directly over in-memory rows.
 func SelectRowsStream(headers []string, rows [][]string, filters []Filter, posOpts PositionalOptions) (MatchedRows, error) {
+	compiled, err := compileFilters(headers, filters)
+	if err != nil {
+		return nil, err
+	}
+
 	plan := PlanPushdown(posOpts)
 	if plan.Strategy == StrategyEarlyExit && plan.MaxMatches <= 0 {
 		return MatchedRows{}, nil
@@ -883,12 +888,7 @@ func SelectRowsStream(headers []string, rows [][]string, filters []Filter, posOp
 	matchCount := 0
 
 	for physicalRowIdx, row := range rows {
-		matched, err := MatchesRow(headers, row, filters)
-		if err != nil {
-			return nil, err
-		}
-
-		if matched {
+		if matchesCompiledRow(row, compiled) {
 			rowItem := MatchedRow{
 				Index: physicalRowIdx,
 				Row:   row,

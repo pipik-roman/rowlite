@@ -358,6 +358,10 @@ func streamUpdateWorkfile(
 
 	// Single-Pass execution for forward queries (StrategyEarlyExit, StrategyAll)
 	if (plan.Strategy == StrategyEarlyExit || plan.Strategy == StrategyAll) && !plan.FallbackSlicing {
+		compiled, err := compileFilters(cfg.Headers, filters)
+		if err != nil {
+			return 0, err
+		}
 		matchCount := 0
 		transformer := func(physicalRowIdx int, cells []string) ([]RowAction, error) {
 			if cells == nil {
@@ -380,12 +384,7 @@ func streamUpdateWorkfile(
 				return []RowAction{{Type: ActionKeep}}, nil
 			}
 
-			matched, err := MatchesRow(cfg.Headers, cells, filters)
-			if err != nil {
-				return nil, err
-			}
-
-			if matched {
+			if matchesCompiledRow(cells, compiled) {
 				isTargeted := plan.MatchesTarget(matchCount)
 				matchCount++
 				if isTargeted {

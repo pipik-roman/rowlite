@@ -638,3 +638,146 @@ func TestIsSortedBy(t *testing.T) {
 	}
 }
 
+func TestCompiledFilters_SelectRowsAndStream(t *testing.T) {
+	headers := []string{"ID", "Item Name", "Status", "Notes"}
+	rows := [][]string{
+		{"1", "Deploy Café", "active", "Über önemli 🚀"},
+		{"2", "Fix Bug", "done", "Standard ASCII note"},
+		{"3", "Update Život", "active", "Příliš žluťoučký kůň"},
+		{"4", "Short row"}, // intentionally shorter than headers
+	}
+
+	t.Run("multiple operators and flexible column names", func(t *testing.T) {
+		filters := []core.Filter{
+			{Column: "status", Operator: "==", Value: "active"},
+			{Column: "item_name", Operator: "!=", Value: "Fix Bug"},
+			{Column: "id", Operator: "regex", Value: "^[13]$"},
+		}
+
+		got, err := core.SelectRows(headers, rows, filters)
+		if err != nil {
+			t.Fatalf("SelectRows() unexpected error: %v", err)
+		}
+		if !reflect.DeepEqual(got.Indices(), []int{0, 2}) {
+			t.Errorf("SelectRows() indices = %v, want [0 2]", got.Indices())
+		}
+
+		gotStream, err := core.SelectRowsStream(headers, rows, filters, core.PositionalOptions{})
+		if err != nil {
+			t.Fatalf("SelectRowsStream() unexpected error: %v", err)
+		}
+		if !reflect.DeepEqual(gotStream.Indices(), []int{0, 2}) {
+			t.Errorf("SelectRowsStream() indices = %v, want [0 2]", gotStream.Indices())
+		}
+	})
+
+	t.Run("unicode like matching", func(t *testing.T) {
+		tests := []struct {
+			name        string
+			filter      core.Filter
+			wantIndices []int
+		}{
+			{
+				name:        "accented uppercase to lowercase",
+				filter:      core.Filter{Column: "item-name", Operator: "like", Value: "CAFÉ"},
+				wantIndices: []int{0},
+			},
+			{
+				name:        "czech diacritics case insensitive",
+				filter:      core.Filter{Column: "Notes", Operator: "like", Value: "ŽLUŤOUČKÝ"},
+				wantIndices: []int{2},
+			},
+			{
+				name:        "german umlaut and emoji",
+				filter:      core.Filter{Column: "notes", Operator: "like", Value: "über önemli 🚀"},
+				wantIndices: []int{0},
+			},
+		}
+
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				got, err := core.SelectRows(headers, rows, []core.Filter{tt.filter})
+				if err != nil {
+					t.Fatalf("SelectRows() unexpected error: %v", err)
+				}
+				if !reflect.DeepEqual(got.Indices(), tt.wantIndices) {
+					t.Errorf("SelectRows() indices = %v, want %v", got.Indices(), tt.wantIndices)
+				}
+
+				gotStream, err := core.SelectRowsStream(headers, rows, []core.Filter{tt.filter}, core.PositionalOptions{})
+				if err != nil {
+					t.Fatalf("SelectRowsStream() unexpected error: %v", err)
+				}
+				if !reflect.DeepEqual(gotStream.Indices(), tt.wantIndices) {
+					t.Errorf("SelectRowsStream() indices = %v, want %v", gotStream.Indices(), tt.wantIndices)
+				}
+			})
+		}
+	})
+
+	t.Run("short rows do not panic and return non-match", func(t *testing.T) {
+		// Filter references column index 3 ("Notes"), which is out of bounds for row 3 (len 2).
+		filters := []core.Filter{
+			{Column: "Notes", Operator: "!=", Value: "nonexistent"},
+		}
+		got, err := core.SelectRows(headers, rows, filters)
+		if err != nil {
+			t.Fatalf("SelectRows() unexpected error: %v", err)
+		}
+		if !reflect.DeepEqual(got.Indices(), []int{0, 1, 2}) {
+			t.Errorf("SelectRows() indices = %v, want [0 1 2]", got.Indices())
+		}
+
+		gotStream, err := core.SelectRowsStream(headers, rows, filters, core.PositionalOptions{})
+		if err != nil {
+			t.Fatalf("SelectRowsStream() unexpected error: %v", err)
+		}
+		if !reflect.DeepEqual(gotStream.Indices(), []int{0, 1, 2}) {
+			t.Errorf("SelectRowsStream() indices = %v, want [0 1 2]", gotStream.Indices())
+		}
+	})
+
+	t.Run("invalid regex error including empty table", func(t *testing.T) {
+		filters := []core.Filter{{Column: "ID", Operator: "regex", Value: "[unclosed"}}
+		for _, testRows := range [][][]string{rows, nil} {
+			_, err := core.SelectRows(headers, testRows, filters)
+			if err == nil || !strings.Contains(err.Error(), "invalid regex") {
+				t.Errorf("SelectRows(rows=%d) err = %v, want error containing 'invalid regex'", len(testRows), err)
+			}
+			_, err = core.SelectRowsStream(headers, testRows, filters, core.PositionalOptions{})
+			if err == nil || !strings.Contains(err.Error(), "invalid regex") {
+				t.Errorf("SelectRowsStream(rows=%d) err = %v, want error containing 'invalid regex'", len(testRows), err)
+			}
+		}
+	})
+
+	t.Run("unknown operator error including empty table", func(t *testing.T) {
+		filters := []core.Filter{{Column: "ID", Operator: "~=", Value: "1"}}
+		for _, testRows := range [][][]string{rows, nil} {
+			_, err := core.SelectRows(headers, testRows, filters)
+			if err == nil || !strings.Contains(err.Error(), "unknown operator") {
+				t.Errorf("SelectRows(rows=%d) err = %v, want error containing 'unknown operator'", len(testRows), err)
+			}
+			_, err = core.SelectRowsStream(headers, testRows, filters, core.PositionalOptions{})
+			if err == nil || !strings.Contains(err.Error(), "unknown operator") {
+				t.Errorf("SelectRowsStream(rows=%d) err = %v, want error containing 'unknown operator'", len(testRows), err)
+			}
+		}
+	})
+
+	t.Run("missing column error including empty table", func(t *testing.T) {
+		filters := []core.Filter{{Column: "nonexistent_col", Operator: "==", Value: "1"}}
+		for _, testRows := range [][][]string{rows, nil} {
+			_, err := core.SelectRows(headers, testRows, filters)
+			if err == nil || !strings.Contains(err.Error(), "not found") {
+				t.Errorf("SelectRows(rows=%d) err = %v, want error containing 'not found'", len(testRows), err)
+			}
+			_, err = core.SelectRowsStream(headers, testRows, filters, core.PositionalOptions{})
+			if err == nil || !strings.Contains(err.Error(), "not found") {
+				t.Errorf("SelectRowsStream(rows=%d) err = %v, want error containing 'not found'", len(testRows), err)
+			}
+		}
+	})
+}
+
+

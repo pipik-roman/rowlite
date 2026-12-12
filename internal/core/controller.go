@@ -258,15 +258,97 @@ func MatchesRow(headers []string, row []string, filters []Filter) (bool, error) 
 	return true, nil
 }
 
-// SelectRows scans rows and returns all rows that match the filters along with their 0-based table indices.
-func SelectRows(headers []string, rows [][]string, filters []Filter) (MatchedRows, error) {
-	var matches MatchedRows
-	for i, row := range rows {
-		matched, err := MatchesRow(headers, row, filters)
+// compiledFilter stores pre-resolved filter metadata for repeated evaluation across table rows.
+type compiledFilter struct {
+	colIdx     int
+	operator   string
+	value      string
+	lowerValue string
+	re         *regexp.Regexp
+}
+
+// compileFilters resolves columns, lowercases like values, compiles regexes, and validates operators once per scan.
+func compileFilters(headers []string, filters []Filter) ([]compiledFilter, error) {
+	if len(filters) == 0 {
+		return nil, nil
+	}
+
+	compiled := make([]compiledFilter, 0, len(filters))
+	for _, flt := range filters {
+		colIdx, _, err := ResolveColumn(headers, flt.Column)
 		if err != nil {
 			return nil, err
 		}
-		if matched {
+
+		cf := compiledFilter{
+			colIdx:   colIdx,
+			operator: flt.Operator,
+			value:    flt.Value,
+		}
+
+		switch flt.Operator {
+		case "==", "!=":
+		case "like":
+			cf.lowerValue = strings.ToLower(flt.Value)
+		case "regex":
+			re, err := regexp.Compile(flt.Value)
+			if err != nil {
+				return nil, fmt.Errorf("invalid regex %q: %w", flt.Value, err)
+			}
+			cf.re = re
+		default:
+			return nil, fmt.Errorf("unknown operator %q", flt.Operator)
+		}
+
+		compiled = append(compiled, cf)
+	}
+
+	return compiled, nil
+}
+
+// matchesCompiledRow evaluates whether a single row satisfies all precompiled filters (AND logic).
+func matchesCompiledRow(row []string, compiled []compiledFilter) bool {
+	for i := range compiled {
+		cf := &compiled[i]
+		if cf.colIdx < 0 || cf.colIdx >= len(row) {
+			return false
+		}
+
+		cellValue := row[cf.colIdx]
+		switch cf.operator {
+		case "==":
+			if cellValue != cf.value {
+				return false
+			}
+		case "!=":
+			if cellValue == cf.value {
+				return false
+			}
+		case "like":
+			if !strings.Contains(strings.ToLower(cellValue), cf.lowerValue) {
+				return false
+			}
+		case "regex":
+			if !cf.re.MatchString(cellValue) {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// SelectRows scans rows and returns all rows that match the filters along with their 0-based table indices.
+func SelectRows(headers []string, rows [][]string, filters []Filter) (MatchedRows, error) {
+	compiled, err := compileFilters(headers, filters)
+	if err != nil {
+		return nil, err
+	}
+
+	var matches MatchedRows
+	for i, row := range rows {
+		if matchesCompiledRow(row, compiled) {
 			matches = append(matches, MatchedRow{
 				Index: i,
 				Row:   row,

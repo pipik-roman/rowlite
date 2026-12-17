@@ -4,8 +4,11 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"hash"
 	"io"
 	"math"
 	"os"
@@ -592,31 +595,94 @@ func (r *RingBuffer) Slice() MatchedRows {
 	return result
 }
 
-// ScanAndSelect parses table structure from disk and streams rows with predicate and positional pushdown.
-func ScanAndSelect(ctx context.Context, filePath string, filters []Filter, posOpts PositionalOptions) (TableConfig, MatchedRows, error) {
-	if err := posOpts.Validate(); err != nil {
-		return TableConfig{}, nil, err
+// rowVisitor is invoked for each validated table row that satisfies the scan filters.
+// Returning keepGoing=false stops scanning immediately without reading further rows.
+type rowVisitor func(physicalRowIdx int, cells []string) (keepGoing bool, err error)
+
+// tableScanOptions configures optional behavior for scanTableRows.
+type tableScanOptions struct {
+	computeETag bool
+	skipRows    bool
+}
+
+// lineCountingReader wraps an io.Reader to count lines in a single pass with zero extra allocations,
+// matching countLines semantics.
+type lineCountingReader struct {
+	r         io.Reader
+	newlines  int
+	totalRead int
+	lastByte  byte
+}
+
+func (l *lineCountingReader) Read(p []byte) (int, error) {
+	n, err := l.r.Read(p)
+	if n > 0 {
+		l.newlines += bytes.Count(p[:n], []byte{'\n'})
+		l.totalRead += n
+		l.lastByte = p[n-1]
 	}
+	return n, err
+}
+
+func (l *lineCountingReader) lineCount() int {
+	if l.totalRead == 0 {
+		return 0
+	}
+	if l.lastByte != '\n' {
+		return l.newlines + 1
+	}
+	return l.newlines
+}
+
+// scanTableRows parses frontmatter, headers, and alignments from filePath, optionally computes
+// the file ETag in the same read pass, then streams and validates each table row, evaluating
+// MatchesRow and invoking visitor for each matching row until EOF or early stop.
+func scanTableRows(
+	ctx context.Context,
+	filePath string,
+	filters []Filter,
+	opts tableScanOptions,
+	visitor rowVisitor,
+) (TableConfig, error) {
 	file, err := os.Open(filePath)
 	if err != nil {
-		return TableConfig{}, nil, err
+		return TableConfig{}, err
 	}
 	defer file.Close()
 
+	lcr := &lineCountingReader{r: file}
+	var reader io.Reader = lcr
+	var hasher hash.Hash
+	if opts.computeETag {
+		hasher = sha256.New()
+		reader = io.TeeReader(lcr, hasher)
+	}
+
 	var raw rawFrontmatter
-	restBytes, err := frontmatter.Parse(file, &raw)
+	var etag string
+	var totalLines int
+	restBytes, err := frontmatter.Parse(reader, &raw)
 	if err != nil {
-		file.Seek(0, 0)
+		if _, seekErr := file.Seek(0, 0); seekErr != nil {
+			return TableConfig{}, seekErr
+		}
 		restBytes, err = io.ReadAll(file)
 		if err != nil {
-			return TableConfig{}, nil, err
+			return TableConfig{}, err
 		}
 		raw = rawFrontmatter{}
+		totalLines = countLines(restBytes)
+		if opts.computeETag {
+			etag = ComputeETag(restBytes)
+		}
+	} else {
+		totalLines = lcr.lineCount()
+		if opts.computeETag {
+			etag = hex.EncodeToString(hasher.Sum(nil)[:8])
+		}
 	}
 
 	// Calculate frontmatter line offset
-	allBytes, _ := os.ReadFile(filePath)
-	totalLines := countLines(allBytes)
 	restLines := countLines(restBytes)
 	fmLineCount := 0
 	if totalLines >= restLines {
@@ -684,12 +750,12 @@ func ScanAndSelect(ctx context.Context, filePath string, filters []Filter, posOp
 
 	if len(headers) == 0 || len(alignments) == 0 {
 		if lastTableErr != nil {
-			return TableConfig{}, nil, fmt.Errorf("gfm table error in %s: %w", filePath, lastTableErr)
+			return TableConfig{}, fmt.Errorf("gfm table error in %s: %w", filePath, lastTableErr)
 		}
 		if tableStarted {
-			return TableConfig{}, nil, fmt.Errorf("gfm table error in %s: candidate header found at line %d, but no valid separator row followed", filePath, headerLineNum)
+			return TableConfig{}, fmt.Errorf("gfm table error in %s: candidate header found at line %d, but no valid separator row followed", filePath, headerLineNum)
 		}
-		return TableConfig{}, nil, fmt.Errorf("gfm table headers and alignments not found in %s", filePath)
+		return TableConfig{}, fmt.Errorf("gfm table headers and alignments not found in %s", filePath)
 	}
 
 	cfg := TableConfig{
@@ -700,7 +766,7 @@ func ScanAndSelect(ctx context.Context, filePath string, filters []Filter, posOp
 		Sort:          raw.Rowlite.Sort,
 		Audit:         raw.Rowlite.Audit,
 		AutoIncrement: raw.Rowlite.AutoIncrement,
-		ETag:          ComputeETag(allBytes),
+		ETag:          etag,
 	}
 	if cfg.AutoIncrement.Column != "" && cfg.AutoIncrement.Step <= 0 {
 		cfg.AutoIncrement.Step = 1
@@ -722,7 +788,7 @@ func ScanAndSelect(ctx context.Context, filePath string, filters []Filter, posOp
 			}
 			colIdx, _, err := ResolveColumn(headers, sortColName)
 			if err != nil {
-				return TableConfig{}, nil, fmt.Errorf("sort column %w", err)
+				return TableConfig{}, fmt.Errorf("sort column %w", err)
 			}
 			cfg.SortRules = append(cfg.SortRules, SortRule{ColIdx: colIdx, Dir: dir})
 		}
@@ -743,25 +809,12 @@ func ScanAndSelect(ctx context.Context, filePath string, filters []Filter, posOp
 		cfg.IsSortColUnique = prefixMatch
 	}
 
-	// Step 2: Stream table rows with predicate and positional pushdown
-	plan := PlanPushdown(posOpts)
-	if plan.Strategy == StrategyEarlyExit && plan.MaxMatches <= 0 {
-		return cfg, MatchedRows{}, nil
+	if opts.skipRows {
+		return cfg, nil
 	}
 
-	var results MatchedRows
-	var headResults MatchedRows
-	var ring *RingBuffer
-	if plan.Strategy == StrategyRingBuffer {
-		ring = NewRingBuffer(plan.RingCapacity)
-	} else if plan.Strategy == StrategyDualPartition {
-		ring = NewRingBuffer(plan.TailCapacity)
-		headResults = make(MatchedRows, 0, plan.HeadCapacity)
-	}
-
+	// Step 2: Stream and validate table data rows, invoking visitor on matched rows
 	physicalRowIdx := 0
-	matchCount := 0
-
 	for scanner.Scan() {
 		line := scanner.Text()
 		trimmed := strings.TrimSpace(line)
@@ -771,70 +824,267 @@ func ScanAndSelect(ctx context.Context, filePath string, filters []Filter, posOp
 
 		cells, err := SplitGFMLine(line)
 		if err != nil {
-			return TableConfig{}, nil, fmt.Errorf("malformed table row: %w", err)
+			return TableConfig{}, fmt.Errorf("malformed table row: %w", err)
 		}
 		if len(cells) != len(headers) {
-			return TableConfig{}, nil, fmt.Errorf("inconsistent column count: row has %d columns, expected %d", len(cells), len(headers))
+			return TableConfig{}, fmt.Errorf("inconsistent column count: row has %d columns, expected %d", len(cells), len(headers))
 		}
 
 		matched, err := MatchesRow(headers, cells, filters)
 		if err != nil {
-			return TableConfig{}, nil, err
+			return TableConfig{}, err
 		}
 
-		if matched {
-			rowItem := MatchedRow{
-				Index: physicalRowIdx,
-				Row:   cells,
+		if matched && visitor != nil {
+			keepGoing, err := visitor(physicalRowIdx, cells)
+			if err != nil {
+				return TableConfig{}, err
 			}
-
-			switch plan.Strategy {
-			case StrategyEarlyExit:
-				if plan.MatchesTarget(matchCount) {
-					results = append(results, rowItem)
-				}
-				matchCount++
-				if matchCount >= plan.MaxMatches {
-					// Early termination: break immediately!
-					goto scanComplete
-				}
-
-			case StrategyRingBuffer:
-				ring.Push(rowItem)
-				matchCount++
-
-			case StrategyDualPartition:
-				if matchCount < plan.HeadCapacity {
-					headResults = append(headResults, rowItem)
-				} else {
-					ring.Push(rowItem)
-				}
-				matchCount++
-
-			case StrategyAll:
-				results = append(results, rowItem)
-				matchCount++
+			if !keepGoing {
+				break
 			}
 		}
 
 		physicalRowIdx++
 	}
 
-scanComplete:
+	if err := scanner.Err(); err != nil {
+		return TableConfig{}, err
+	}
+
 	cfg.RowCount = physicalRowIdx
 
-	// Step 3: Finalize result set based on strategy
+	if IsDebug(ctx) {
+		if jsonBytes, err := json.MarshalIndent(cfg, "", "  "); err == nil {
+			fmt.Fprintf(os.Stderr, "DEBUG TableConfig:\n%s\n", string(jsonBytes))
+		} else {
+			fmt.Fprintf(os.Stderr, "DEBUG TableConfig: %+v\n", cfg)
+		}
+	}
+
+	return cfg, nil
+}
+
+func applyWindowToCount(n int, offset int, limit *int) int {
+	if offset >= n {
+		return 0
+	}
+	n -= offset
+	if limit != nil && *limit < n {
+		n = *limit
+	}
+	return n
+}
+
+// countPositionalIndices computes len(ResolvePositionalIndices(totalRows, opts)) in O(1) memory
+// with identical validation and error semantics.
+func countPositionalIndices(totalRows int, opts PositionalOptions) (int, error) {
+	if err := opts.Validate(); err != nil {
+		return 0, err
+	}
+	if totalRows <= 0 {
+		return 0, nil
+	}
+
+	var rawCount int
+
+	if strings.TrimSpace(opts.Index) != "" {
+		raw, err := ParseRawIndexSpec(opts.Index)
+		if err != nil {
+			return 0, err
+		}
+		switch raw.Type {
+		case IndexSpecSingle:
+			if _, err := normalizeRelativeIndex(raw.Single, totalRows); err != nil {
+				return 0, err
+			}
+			rawCount = 1
+		case IndexSpecList:
+			for _, val := range raw.List {
+				if _, err := normalizeRelativeIndex(val, totalRows); err != nil {
+					return 0, err
+				}
+			}
+			rawCount = len(raw.List)
+		case IndexSpecRange:
+			startNorm, err := normalizeRelativeIndex(raw.RangeStart, totalRows)
+			if err != nil {
+				return 0, fmt.Errorf("invalid range start: %w", err)
+			}
+			endNorm, err := normalizeRelativeIndex(raw.RangeEnd, totalRows)
+			if err != nil {
+				return 0, fmt.Errorf("invalid range end: %w", err)
+			}
+			diff := endNorm - startNorm
+			if diff < 0 {
+				diff = -diff
+			}
+			rawCount = diff/raw.RangeStep + 1
+		default:
+			return 0, fmt.Errorf("unhandled index spec type")
+		}
+	} else if opts.Head != nil || opts.Tail != nil {
+		headVal := 0
+		if opts.Head != nil {
+			headVal = *opts.Head
+		}
+		tailVal := 0
+		if opts.Tail != nil {
+			tailVal = *opts.Tail
+		}
+		if opts.Head != nil && opts.Tail == nil {
+			rawCount = min(headVal, totalRows)
+		} else if opts.Head == nil && opts.Tail != nil {
+			rawCount = min(tailVal, totalRows)
+		} else {
+			rawCount = min(headVal+tailVal, totalRows)
+		}
+	} else {
+		rawCount = totalRows
+	}
+
+	return applyWindowToCount(rawCount, opts.Offset, opts.Limit), nil
+}
+
+// countTableRows streams table rows through the shared scanner with an O(1)-memory counting visitor,
+// skipping ETag computation and stopping early when PlanPushdown defines a forward upper bound.
+func countTableRows(ctx context.Context, filePath string, filters []Filter, posOpts PositionalOptions) (int, error) {
+	if err := posOpts.Validate(); err != nil {
+		return 0, err
+	}
+
+	plan := PlanPushdown(posOpts)
+	skipRows := plan.Strategy == StrategyEarlyExit && plan.MaxMatches <= 0
+
+	matchCount := 0
+	selectedCount := 0
+
+	_, err := scanTableRows(ctx, filePath, filters, tableScanOptions{
+		computeETag: false,
+		skipRows:    skipRows,
+	}, func(_ int, _ []string) (bool, error) {
+		switch plan.Strategy {
+		case StrategyEarlyExit:
+			if plan.MatchesTarget(matchCount) {
+				selectedCount++
+			}
+			matchCount++
+			if matchCount >= plan.MaxMatches {
+				return false, nil
+			}
+		default:
+			matchCount++
+		}
+		return true, nil
+	})
+	if err != nil {
+		return 0, err
+	}
+	if skipRows {
+		return 0, nil
+	}
+
+	var count int
+	switch plan.Strategy {
+	case StrategyEarlyExit:
+		count = selectedCount
+	case StrategyRingBuffer:
+		count = min(matchCount, plan.RingCapacity)
+	case StrategyDualPartition:
+		count = min(matchCount, plan.HeadCapacity+plan.TailCapacity)
+	case StrategyAll:
+		count = matchCount
+	}
+
+	if plan.FallbackSlicing {
+		if count == 0 {
+			return 0, nil
+		}
+		return countPositionalIndices(count, plan.OriginalOpts)
+	}
+
+	if plan.ApplyWindow {
+		count = applyWindowToCount(count, plan.WindowOffset, plan.WindowLimit)
+	}
+
+	return count, nil
+}
+
+// ScanAndSelect parses table structure from disk and streams rows with predicate and positional pushdown.
+func ScanAndSelect(ctx context.Context, filePath string, filters []Filter, posOpts PositionalOptions) (TableConfig, MatchedRows, error) {
+	if err := posOpts.Validate(); err != nil {
+		return TableConfig{}, nil, err
+	}
+
+	plan := PlanPushdown(posOpts)
+	skipRows := plan.Strategy == StrategyEarlyExit && plan.MaxMatches <= 0
+
+	var results MatchedRows
+	var headResults MatchedRows
+	var ring *RingBuffer
+	if !skipRows {
+		if plan.Strategy == StrategyRingBuffer {
+			ring = NewRingBuffer(plan.RingCapacity)
+		} else if plan.Strategy == StrategyDualPartition {
+			ring = NewRingBuffer(plan.TailCapacity)
+			headResults = make(MatchedRows, 0, plan.HeadCapacity)
+		}
+	}
+
+	matchCount := 0
+
+	cfg, err := scanTableRows(ctx, filePath, filters, tableScanOptions{
+		computeETag: true,
+		skipRows:    skipRows,
+	}, func(physicalRowIdx int, cells []string) (bool, error) {
+		rowItem := MatchedRow{
+			Index: physicalRowIdx,
+			Row:   cells,
+		}
+
+		switch plan.Strategy {
+		case StrategyEarlyExit:
+			if plan.MatchesTarget(matchCount) {
+				results = append(results, rowItem)
+			}
+			matchCount++
+			if matchCount >= plan.MaxMatches {
+				return false, nil
+			}
+
+		case StrategyRingBuffer:
+			ring.Push(rowItem)
+			matchCount++
+
+		case StrategyDualPartition:
+			if matchCount < plan.HeadCapacity {
+				headResults = append(headResults, rowItem)
+			} else {
+				ring.Push(rowItem)
+			}
+			matchCount++
+
+		case StrategyAll:
+			results = append(results, rowItem)
+			matchCount++
+		}
+
+		return true, nil
+	})
+	if err != nil {
+		return TableConfig{}, nil, err
+	}
+	if skipRows {
+		return cfg, MatchedRows{}, nil
+	}
+
+	// Finalize result set based on strategy
 	switch plan.Strategy {
 	case StrategyRingBuffer:
 		results = ring.Slice()
 	case StrategyDualPartition:
 		tailSlice := ring.Slice()
-		if matchCount <= plan.HeadCapacity+plan.TailCapacity {
-			// All matching rows were captured in headResults and ring without gap
-			results = append(headResults, tailSlice...)
-		} else {
-			results = append(headResults, tailSlice...)
-		}
+		results = append(headResults, tailSlice...)
 	}
 
 	// Apply post-processing window or fallback if needed
@@ -856,14 +1106,6 @@ scanComplete:
 			}
 		}
 		results = results[start:end]
-	}
-
-	if IsDebug(ctx) {
-		if jsonBytes, err := json.MarshalIndent(cfg, "", "  "); err == nil {
-			fmt.Fprintf(os.Stderr, "DEBUG TableConfig:\n%s\n", string(jsonBytes))
-		} else {
-			fmt.Fprintf(os.Stderr, "DEBUG TableConfig: %+v\n", cfg)
-		}
 	}
 
 	return cfg, results, nil

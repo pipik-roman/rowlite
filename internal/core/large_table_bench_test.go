@@ -140,6 +140,47 @@ func BenchmarkLargeTable10k_EndToEnd_Count_Filtered(b *testing.B) {
 	}
 }
 
+func BenchmarkLargeTable10k_EndToEnd_Count_Filtered_Selectivity(b *testing.B) {
+	path := filepath.Join("testdata", "large_table_10k.md")
+	ctx := context.Background()
+
+	cases := []struct {
+		name  string
+		where []string
+		want  int
+	}{
+		{name: "Match1", where: []string{"Task ID == 5000"}, want: 1},
+		{name: "Match2500", where: []string{"Priority Level == critical"}, want: 2500},
+		{name: "Match10000", where: []string{"Task ID != 0"}, want: 10000},
+	}
+
+	for _, tc := range cases {
+		b.Run(tc.name, func(b *testing.B) {
+			for b.Loop() {
+				count, err := core.CountWithOptions(ctx, path, tc.where, core.PositionalOptions{})
+				if err != nil || count != tc.want {
+					b.Fatalf("CountWithOptions error: %v, count: %d, want: %d", err, count, tc.want)
+				}
+			}
+		})
+	}
+}
+
+func BenchmarkLargeTable10k_EndToEnd_Count_Filtered_Head1(b *testing.B) {
+	path := filepath.Join("testdata", "large_table_10k.md")
+	ctx := context.Background()
+	where := []string{"Priority Level == critical"}
+	h1 := 1
+	posOpts := core.PositionalOptions{Head: &h1}
+
+	for b.Loop() {
+		count, err := core.CountWithOptions(ctx, path, where, posOpts)
+		if err != nil || count != 1 {
+			b.Fatalf("CountWithOptions head1 error: %v, count: %d", err, count)
+		}
+	}
+}
+
 func BenchmarkLargeTable10k_EndToEnd_Sort(b *testing.B) {
 	path := filepath.Join("testdata", "large_table_10k.md")
 	ctx := context.Background()

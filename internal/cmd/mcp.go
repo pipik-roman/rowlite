@@ -273,9 +273,19 @@ func NewMcpServer() *mcp.Server {
 		Name:        "rowlite_count",
 		Description: "Count matching rows in a Markdown table",
 	}, func(ctx context.Context, req *mcp.CallToolRequest, args CountContentArgs) (*mcp.CallToolResult, any, error) {
-		count, err := core.CountWithOptions(ctx, args.File, args.Where, core.PositionalOptions{})
-		if err != nil {
-			return nil, nil, err
+		var count int
+		if len(args.Where) == 0 {
+			cfg, _, err := cache.GetOrParse(ctx, args.File, core.ContentModeNone)
+			if err != nil {
+				return nil, nil, err
+			}
+			count = cfg.RowCount
+		} else {
+			var err error
+			count, err = core.CountWithOptions(ctx, args.File, args.Where, core.PositionalOptions{})
+			if err != nil {
+				return nil, nil, err
+			}
 		}
 
 		return &mcp.CallToolResult{

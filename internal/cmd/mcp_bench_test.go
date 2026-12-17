@@ -3,6 +3,7 @@ package cmd_test
 import (
 	"context"
 	"encoding/json"
+	"path/filepath"
 	"testing"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -128,5 +129,57 @@ func BenchmarkMCPSchemaSize(b *testing.B) {
 			b.ReportMetric(float64(props), "properties")
 			b.ReportMetric(float64(toolBytes)/4.0, "est_tokens")
 		})
+	}
+}
+
+func BenchmarkMCPCount_UnfilteredWarmCache(b *testing.B) {
+	ctx := context.Background()
+	tablePath, err := filepath.Abs(filepath.Join("..", "core", "testdata", "large_table_10k.md"))
+	if err != nil {
+		b.Fatalf("filepath.Abs failed: %v", err)
+	}
+
+	server := cmd.NewMcpServer()
+	client := mcp.NewClient(&mcp.Implementation{
+		Name:    "count-bench-client",
+		Version: "1.0.0",
+	}, nil)
+
+	t1, t2 := mcp.NewInMemoryTransports()
+	serverSession, err := server.Connect(ctx, t1, nil)
+	if err != nil {
+		b.Fatalf("server.Connect failed: %v", err)
+	}
+	defer serverSession.Close()
+
+	clientSession, err := client.Connect(ctx, t2, nil)
+	if err != nil {
+		b.Fatalf("client.Connect failed: %v", err)
+	}
+	defer clientSession.Close()
+
+	rawArgs, err := json.Marshal(map[string]any{"file": tablePath})
+	if err != nil {
+		b.Fatalf("json.Marshal failed: %v", err)
+	}
+
+	// Warm up TableConfigCache
+	res, err := clientSession.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "rowlite_count",
+		Arguments: json.RawMessage(rawArgs),
+	})
+	if err != nil || res.IsError {
+		b.Fatalf("warm-up rowlite_count failed: err=%v res=%+v", err, res)
+	}
+
+	b.ResetTimer()
+	for b.Loop() {
+		res, err := clientSession.CallTool(ctx, &mcp.CallToolParams{
+			Name:      "rowlite_count",
+			Arguments: json.RawMessage(rawArgs),
+		})
+		if err != nil || res.IsError {
+			b.Fatalf("rowlite_count failed: err=%v res=%+v", err, res)
+		}
 	}
 }

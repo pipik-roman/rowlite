@@ -501,3 +501,219 @@ rowlite:
 	}
 }
 
+func intPtr(v int) *int {
+	return &v
+}
+
+func TestCountWithOptions_ParityWithScanAndSelect(t *testing.T) {
+	tmpDir := t.TempDir()
+	tablePath := filepath.Join(tmpDir, "parity.md")
+
+	content := `---
+rowlite:
+  unique: ["id"]
+---
+# Tasks
+
+| id | title | status | priority |
+| :--- | :--- | :--- | :--- |
+| 1 | Alpha task | active | high |
+| 2 | Beta task | pending | low |
+| 3 | Gamma Alpha | active | critical |
+| 4 | Delta task | done | medium |
+| 5 | Epsilon alpha | pending | critical |
+| 6 | Zeta task | active | low |
+| 7 | Eta Alpha | pending | high |
+| 8 | Theta task | active | critical |
+| 9 | Iota task | done | low |
+| 10 | Kappa task | active | medium |
+`
+	if err := os.WriteFile(tablePath, []byte(content), 0644); err != nil {
+		t.Fatalf("write file: %v", err)
+	}
+
+	whereCases := []struct {
+		name  string
+		where []string
+	}{
+		{name: "unfiltered", where: nil},
+		{name: "eq", where: []string{"status == active"}},
+		{name: "neq", where: []string{"status != done"}},
+		{name: "like", where: []string{"title like alpha"}},
+		{name: "regex", where: []string{`title regex ^(Alpha|Gamma|Eta)`}},
+		{name: "multi_and", where: []string{"status == active", "priority != low"}},
+		{name: "no_matches", where: []string{"status == archived"}},
+		{name: "all_matches", where: []string{"id != 0"}},
+	}
+
+	posCases := []struct {
+		name string
+		opts core.PositionalOptions
+	}{
+		{name: "zero", opts: core.PositionalOptions{}},
+		{name: "include_row_num_only", opts: core.PositionalOptions{IncludeRowNumber: true}},
+		{name: "head_2", opts: core.PositionalOptions{Head: intPtr(2)}},
+		{name: "head_20", opts: core.PositionalOptions{Head: intPtr(20)}},
+		{name: "head_3_offset_1", opts: core.PositionalOptions{Head: intPtr(3), Offset: 1}},
+		{name: "head_3_offset_5_empty", opts: core.PositionalOptions{Head: intPtr(3), Offset: 5}},
+		{name: "head_4_offset_1_limit_2", opts: core.PositionalOptions{Head: intPtr(4), Offset: 1, Limit: intPtr(2)}},
+		{name: "tail_2", opts: core.PositionalOptions{Tail: intPtr(2)}},
+		{name: "tail_20", opts: core.PositionalOptions{Tail: intPtr(20)}},
+		{name: "tail_4_offset_1_limit_2", opts: core.PositionalOptions{Tail: intPtr(4), Offset: 1, Limit: intPtr(2)}},
+		{name: "dual_head2_tail2", opts: core.PositionalOptions{Head: intPtr(2), Tail: intPtr(2)}},
+		{name: "dual_head6_tail6_overlap", opts: core.PositionalOptions{Head: intPtr(6), Tail: intPtr(6)}},
+		{name: "dual_head2_tail2_window", opts: core.PositionalOptions{Head: intPtr(2), Tail: intPtr(2), Offset: 1, Limit: intPtr(2)}},
+		{name: "offset_2", opts: core.PositionalOptions{Offset: 2}},
+		{name: "offset_50", opts: core.PositionalOptions{Offset: 50}},
+		{name: "limit_3", opts: core.PositionalOptions{Limit: intPtr(3)}},
+		{name: "offset_1_limit_3", opts: core.PositionalOptions{Offset: 1, Limit: intPtr(3)}},
+		{name: "index_single_pos", opts: core.PositionalOptions{Index: "0"}},
+		{name: "index_single_pos_oob", opts: core.PositionalOptions{Index: "99"}},
+		{name: "index_single_neg", opts: core.PositionalOptions{Index: "-1"}},
+		{name: "index_single_neg_3", opts: core.PositionalOptions{Index: "-3"}},
+		{name: "index_list_pos", opts: core.PositionalOptions{Index: "0,2,4"}},
+		{name: "index_list_pos_dup", opts: core.PositionalOptions{Index: "0,0,2"}},
+		{name: "index_list_json", opts: core.PositionalOptions{Index: "[1,3]"}},
+		{name: "index_list_mixed_neg", opts: core.PositionalOptions{Index: "0,-1"}},
+		{name: "index_list_pos_window", opts: core.PositionalOptions{Index: "0,1,2,3", Offset: 1, Limit: intPtr(2)}},
+		{name: "index_range_pos", opts: core.PositionalOptions{Index: "1..4"}},
+		{name: "index_range_pos_rev", opts: core.PositionalOptions{Index: "4..1"}},
+		{name: "index_range_pos_step", opts: core.PositionalOptions{Index: "0..6..2"}},
+		{name: "index_range_neg", opts: core.PositionalOptions{Index: "-3..-1"}},
+		{name: "index_range_neg_rev", opts: core.PositionalOptions{Index: "-1..-3"}},
+		{name: "index_range_neg_step", opts: core.PositionalOptions{Index: "-4..-1..2"}},
+		{name: "index_range_mixed", opts: core.PositionalOptions{Index: "0..-1"}},
+		{name: "index_range_mixed_window", opts: core.PositionalOptions{Index: "0..-1", Offset: 1, Limit: intPtr(2)}},
+	}
+
+	ctx := context.Background()
+	for _, wc := range whereCases {
+		filters, err := core.ParseFilters(wc.where)
+		if err != nil {
+			t.Fatalf("ParseFilters(%v) failed: %v", wc.where, err)
+		}
+		for _, pc := range posCases {
+			t.Run(wc.name+"/"+pc.name, func(t *testing.T) {
+				_, matches, scanErr := core.ScanAndSelect(ctx, tablePath, filters, pc.opts)
+				count, countErr := core.CountWithOptions(ctx, tablePath, wc.where, pc.opts)
+
+				if (scanErr != nil) != (countErr != nil) {
+					t.Fatalf("error mismatch: ScanAndSelect err=%v, CountWithOptions err=%v", scanErr, countErr)
+				}
+				if scanErr != nil {
+					return
+				}
+				if count != len(matches) {
+					t.Fatalf("count mismatch: CountWithOptions=%d, len(ScanAndSelect)=%d", count, len(matches))
+				}
+			})
+		}
+	}
+}
+
+func TestCountWithOptions_ErrorParity(t *testing.T) {
+	ctx := context.Background()
+	tmpDir := t.TempDir()
+
+	validPath := filepath.Join(tmpDir, "valid.md")
+	validContent := "| id | name |\n| --- | --- |\n| 1 | Alice |\n| 2 | Bob |\n"
+	if err := os.WriteFile(validPath, []byte(validContent), 0644); err != nil {
+		t.Fatalf("write valid: %v", err)
+	}
+
+	malformedPath := filepath.Join(tmpDir, "malformed.md")
+	malformedContent := "| id | name |\n| --- | --- |\n| 1 | Alice |\n| 2 | MissingPipe\n"
+	if err := os.WriteFile(malformedPath, []byte(malformedContent), 0644); err != nil {
+		t.Fatalf("write malformed: %v", err)
+	}
+
+	inconsistentPath := filepath.Join(tmpDir, "inconsistent.md")
+	inconsistentContent := "| id | name | role |\n| --- | --- | --- |\n| 1 | Alice | Admin |\n| 2 | Bob |\n"
+	if err := os.WriteFile(inconsistentPath, []byte(inconsistentContent), 0644); err != nil {
+		t.Fatalf("write inconsistent: %v", err)
+	}
+
+	errorCases := []struct {
+		name  string
+		path  string
+		where []string
+		opts  core.PositionalOptions
+	}{
+		{name: "missing_file", path: filepath.Join(tmpDir, "nope.md")},
+		{name: "malformed_row_unfiltered", path: malformedPath},
+		{name: "malformed_row_filtered", path: malformedPath, where: []string{"name == Alice"}},
+		{name: "inconsistent_cols_unfiltered", path: inconsistentPath},
+		{name: "inconsistent_cols_filtered", path: inconsistentPath, where: []string{"name == Alice"}},
+		{name: "invalid_filter_syntax", path: validPath, where: []string{"badfilter"}},
+		{name: "invalid_regex", path: validPath, where: []string{"name regex [unclosed"}},
+		{name: "unknown_column", path: validPath, where: []string{"nonexistent == foo"}},
+		{name: "negative_offset", path: validPath, opts: core.PositionalOptions{Offset: -1}},
+		{name: "zero_limit", path: validPath, opts: core.PositionalOptions{Limit: intPtr(0)}},
+		{name: "zero_head", path: validPath, opts: core.PositionalOptions{Head: intPtr(0)}},
+		{name: "zero_tail", path: validPath, opts: core.PositionalOptions{Tail: intPtr(0)}},
+		{name: "invalid_index_syntax", path: validPath, opts: core.PositionalOptions{Index: "not-an-index"}},
+		{name: "invalid_index_step", path: validPath, opts: core.PositionalOptions{Index: "0..1..0"}},
+		{name: "oob_negative_list", path: validPath, opts: core.PositionalOptions{Index: "0,-99"}},
+		{name: "oob_negative_range", path: validPath, opts: core.PositionalOptions{Index: "-99..-1"}},
+	}
+
+	for _, tc := range errorCases {
+		t.Run(tc.name, func(t *testing.T) {
+			count, countErr := core.CountWithOptions(ctx, tc.path, tc.where, tc.opts)
+			if countErr == nil {
+				t.Fatalf("expected CountWithOptions error for %s, got count=%d", tc.name, count)
+			}
+
+			filters, parseErr := core.ParseFilters(tc.where)
+			if parseErr != nil {
+				// Filter syntax error occurs before ScanAndSelect; both paths failed as expected.
+				return
+			}
+			_, _, scanErr := core.ScanAndSelect(ctx, tc.path, filters, tc.opts)
+			if scanErr == nil {
+				t.Fatalf("expected ScanAndSelect error for %s to match CountWithOptions error %v", tc.name, countErr)
+			}
+		})
+	}
+}
+
+func TestScanAndSelect_ETagMatchesComputeFileETag(t *testing.T) {
+	ctx := context.Background()
+	tmpDir := t.TempDir()
+
+	files := []struct {
+		name    string
+		content string
+	}{
+		{
+			name:    "with_frontmatter.md",
+			content: "---\nrowlite:\n  unique: [id]\n---\n| id | name |\n| --- | --- |\n| 1 | Alice |\n| 2 | Bob |\n",
+		},
+		{
+			name:    "without_frontmatter.md",
+			content: "| id | name |\n| --- | --- |\n| 1 | Alice |\n| 2 | Bob |",
+		},
+	}
+
+	for _, f := range files {
+		t.Run(f.name, func(t *testing.T) {
+			p := filepath.Join(tmpDir, f.name)
+			if err := os.WriteFile(p, []byte(f.content), 0644); err != nil {
+				t.Fatalf("write file: %v", err)
+			}
+			wantETag, err := core.ComputeFileETag(p)
+			if err != nil {
+				t.Fatalf("ComputeFileETag failed: %v", err)
+			}
+			cfg, _, err := core.ScanAndSelect(ctx, p, nil, core.PositionalOptions{})
+			if err != nil {
+				t.Fatalf("ScanAndSelect failed: %v", err)
+			}
+			if cfg.ETag != wantETag {
+				t.Errorf("ScanAndSelect ETag = %q, want %q", cfg.ETag, wantETag)
+			}
+		})
+	}
+}
+
+

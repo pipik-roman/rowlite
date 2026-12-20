@@ -3,9 +3,11 @@ package cmd
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"os"
+	"path/filepath"
 	"reflect"
 	"strconv"
 	"strings"
@@ -21,18 +23,29 @@ import (
 type cachedTableConfig struct {
 	cfg     core.TableConfig
 	modTime time.Time
+	size    int64
 }
 
 // TableConfigCache provides thread-safe in-memory caching of TableConfig by (filePath, modTime)
+// and session-scoped tracking of the last observed file ETag per normalized file path.
 type TableConfigCache struct {
-	mu    sync.RWMutex
-	items map[string]cachedTableConfig
+	mu           sync.RWMutex
+	items        map[string]cachedTableConfig
+	lastSeenETag map[string]string
 }
 
 func NewTableConfigCache() *TableConfigCache {
 	return &TableConfigCache{
-		items: make(map[string]cachedTableConfig),
+		items:        make(map[string]cachedTableConfig),
+		lastSeenETag: make(map[string]string),
 	}
+}
+
+func normalizeFilePath(filePath string) string {
+	if abs, err := filepath.Abs(filePath); err == nil {
+		return abs
+	}
+	return filepath.Clean(filePath)
 }
 
 func (c *TableConfigCache) GetOrParse(ctx context.Context, filePath string, mode core.ContentMode) (core.TableConfig, [][]string, error) {
@@ -41,12 +54,14 @@ func (c *TableConfigCache) GetOrParse(ctx context.Context, filePath string, mode
 		return core.TableConfig{}, nil, err
 	}
 	modTime := stat.ModTime()
+	size := stat.Size()
+	key := normalizeFilePath(filePath)
 
 	c.mu.RLock()
-	cached, ok := c.items[filePath]
+	cached, ok := c.items[key]
 	c.mu.RUnlock()
 
-	if ok && cached.modTime.Equal(modTime) {
+	if ok && cached.modTime.Equal(modTime) && cached.size == size {
 		if mode == core.ContentModeNone {
 			return cached.cfg, nil, nil
 		}
@@ -58,9 +73,10 @@ func (c *TableConfigCache) GetOrParse(ctx context.Context, filePath string, mode
 	}
 
 	c.mu.Lock()
-	c.items[filePath] = cachedTableConfig{
+	c.items[key] = cachedTableConfig{
 		cfg:     cfg,
 		modTime: modTime,
+		size:    size,
 	}
 	c.mu.Unlock()
 
@@ -68,9 +84,57 @@ func (c *TableConfigCache) GetOrParse(ctx context.Context, filePath string, mode
 }
 
 func (c *TableConfigCache) Invalidate(filePath string) {
+	key := normalizeFilePath(filePath)
 	c.mu.Lock()
-	delete(c.items, filePath)
+	delete(c.items, key)
 	c.mu.Unlock()
+}
+
+func (c *TableConfigCache) GetLastSeenETag(filePath string) string {
+	key := normalizeFilePath(filePath)
+	c.mu.RLock()
+	etag := c.lastSeenETag[key]
+	c.mu.RUnlock()
+	return etag
+}
+
+func (c *TableConfigCache) SetLastSeenETag(filePath, etag string) {
+	if etag == "" {
+		return
+	}
+	key := normalizeFilePath(filePath)
+	c.mu.Lock()
+	c.lastSeenETag[key] = etag
+	c.mu.Unlock()
+}
+
+func (c *TableConfigCache) RefreshLastSeenETag(filePath string) {
+	etag, err := core.ComputeFileETag(filePath)
+	if err != nil || etag == "" {
+		return
+	}
+	c.SetLastSeenETag(filePath, etag)
+}
+
+func preconditionFailedResult(err error) (*mcp.CallToolResult, bool) {
+	var precondErr *core.PreconditionFailedError
+	if !errors.As(err, &precondErr) {
+		return nil, false
+	}
+	errPayload := map[string]any{
+		"status":        "error",
+		"error_code":    "PRECONDITION_FAILED",
+		"message":       fmt.Sprintf("Table content has changed since the last observed ETag ('%s'). Current ETag is '%s'. Re-read the table with rowlite_list or rowlite_get_structure and retry.", precondErr.ExpectedETag, precondErr.CurrentETag),
+		"expected_etag": precondErr.ExpectedETag,
+		"current_etag":  precondErr.CurrentETag,
+	}
+	errBytes, _ := json.MarshalIndent(errPayload, "", "  ")
+	return &mcp.CallToolResult{
+		IsError: true,
+		Content: []mcp.Content{
+			&mcp.TextContent{Text: string(errBytes)},
+		},
+	}, true
 }
 
 func parseIndexArg(raw any) string {
@@ -140,7 +204,7 @@ func NewMcpServer() *mcp.Server {
 		Name:    "rowlite",
 		Version: Version,
 	}, &mcp.ServerOptions{
-		Instructions: "Markdown GFM table engine. Filter syntax for 'where': 'Col == val' (operators: ==, !=, like, regex). Sort syntax: 'Col:asc' or 'Col:desc'. Cell values in 'row'/'set' must be flat scalars (string, number, bool, null).",
+		Instructions: "Markdown GFM table engine. Filter syntax for 'where': 'Col == val' (operators: ==, !=, like, regex). Sort syntax: 'Col:asc' or 'Col:desc'. Cell values in 'row'/'set' must be flat scalars (string, number, bool, null). Writes verify the ETag observed on the session's last read or write; on PRECONDITION_FAILED, re-read with rowlite_list or rowlite_get_structure and retry.",
 	})
 
 	cache := NewTableConfigCache()
@@ -201,6 +265,7 @@ func NewMcpServer() *mcp.Server {
 			return nil, nil, err
 		}
 		cache.Invalidate(args.File)
+		cache.RefreshLastSeenETag(args.File)
 		return &mcp.CallToolResult{
 			Content: []mcp.Content{
 				&mcp.TextContent{Text: fmt.Sprintf("Table successfully initialized in %s", args.File)},
@@ -232,6 +297,7 @@ func NewMcpServer() *mcp.Server {
 		if err != nil {
 			return nil, nil, err
 		}
+		cache.SetLastSeenETag(args.File, cfgParsed.ETag)
 		headers := cfgParsed.Headers
 
 		matched, err := core.SelectRowsStream(headers, rows, filters, posOpts)
@@ -307,10 +373,16 @@ func NewMcpServer() *mcp.Server {
 		if err != nil {
 			return nil, nil, err
 		}
-		if err := core.AppendRowWithOptions(ctx, args.File, coercedRow, ""); err != nil {
+		expectedETag := cache.GetLastSeenETag(args.File)
+		if err := core.AppendRowWithOptions(ctx, args.File, coercedRow, expectedETag); err != nil {
+			if res, ok := preconditionFailedResult(err); ok {
+				cache.Invalidate(args.File)
+				return res, nil, nil
+			}
 			return nil, nil, err
 		}
 		cache.Invalidate(args.File)
+		cache.RefreshLastSeenETag(args.File)
 		return &mcp.CallToolResult{
 			Content: []mcp.Content{
 				&mcp.TextContent{Text: "Row successfully appended"},
@@ -337,12 +409,18 @@ func NewMcpServer() *mcp.Server {
 			return nil, nil, err
 		}
 
-		count, err := core.UpdateWithOptions(ctx, args.File, args.Where, posOpts, coercedSet, "", false, false)
+		expectedETag := cache.GetLastSeenETag(args.File)
+		count, err := core.UpdateWithOptions(ctx, args.File, args.Where, posOpts, coercedSet, expectedETag, false, false)
 		if err != nil {
+			if res, ok := preconditionFailedResult(err); ok {
+				cache.Invalidate(args.File)
+				return res, nil, nil
+			}
 			return nil, nil, err
 		}
 
 		cache.Invalidate(args.File)
+		cache.RefreshLastSeenETag(args.File)
 
 		return &mcp.CallToolResult{
 			Content: []mcp.Content{
@@ -364,12 +442,18 @@ func NewMcpServer() *mcp.Server {
 			Index: parseIndexArg(args.Index),
 		}
 
-		count, err := core.DeleteWithOptions(ctx, args.File, args.Where, posOpts, "", false, false)
+		expectedETag := cache.GetLastSeenETag(args.File)
+		count, err := core.DeleteWithOptions(ctx, args.File, args.Where, posOpts, expectedETag, false, false)
 		if err != nil {
+			if res, ok := preconditionFailedResult(err); ok {
+				cache.Invalidate(args.File)
+				return res, nil, nil
+			}
 			return nil, nil, err
 		}
 
 		cache.Invalidate(args.File)
+		cache.RefreshLastSeenETag(args.File)
 
 		return &mcp.CallToolResult{
 			Content: []mcp.Content{
@@ -386,10 +470,24 @@ func NewMcpServer() *mcp.Server {
 		Name:        "rowlite_sort",
 		Description: "Sort table rows in-place",
 	}, func(ctx context.Context, req *mcp.CallToolRequest, args SortTableArgs) (*mcp.CallToolResult, any, error) {
+		if expectedETag := cache.GetLastSeenETag(args.File); expectedETag != "" {
+			currentETag, err := core.ComputeFileETag(args.File)
+			if err != nil {
+				return nil, nil, err
+			}
+			if err := core.VerifyETag(expectedETag, currentETag); err != nil {
+				if res, ok := preconditionFailedResult(err); ok {
+					cache.Invalidate(args.File)
+					return res, nil, nil
+				}
+				return nil, nil, err
+			}
+		}
 		if err := core.SortTableAction(ctx, args.File, args.By, false); err != nil {
 			return nil, nil, err
 		}
 		cache.Invalidate(args.File)
+		cache.RefreshLastSeenETag(args.File)
 		return &mcp.CallToolResult{
 			Content: []mcp.Content{
 				&mcp.TextContent{Text: "Table successfully sorted"},
@@ -408,6 +506,7 @@ func NewMcpServer() *mcp.Server {
 		if err != nil {
 			return nil, nil, err
 		}
+		cache.SetLastSeenETag(args.File, cfg.ETag)
 
 		var sb strings.Builder
 		if cfg.ETag != "" {

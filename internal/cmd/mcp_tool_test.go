@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -445,5 +446,306 @@ func TestMCPCount_CacheAndFilters(t *testing.T) {
 	}
 	if got := strings.TrimSpace(mcpResultText(res4)); got != "4" {
 		t.Fatalf("post-append unfiltered count = %q, want 4", got)
+	}
+}
+
+type preconditionErrorPayload struct {
+	Status       string `json:"status"`
+	ErrorCode    string `json:"error_code"`
+	Message      string `json:"message"`
+	ExpectedETag string `json:"expected_etag"`
+	CurrentETag  string `json:"current_etag"`
+}
+
+func assertPreconditionFailed(t *testing.T, res *mcp.CallToolResult, callErr error, wantExpectedETag, wantCurrentETag string) {
+	t.Helper()
+	if callErr != nil {
+		t.Fatalf("expected structured MCP tool error result, got transport error: %v", callErr)
+	}
+	if res == nil || !res.IsError {
+		t.Fatalf("expected IsError=true PRECONDITION_FAILED result, got: %+v (%s)", res, mcpResultText(res))
+	}
+	text := mcpResultText(res)
+	var payload preconditionErrorPayload
+	if err := json.Unmarshal([]byte(text), &payload); err != nil {
+		t.Fatalf("expected JSON PRECONDITION_FAILED payload, got unmarshal error %v for text: %s", err, text)
+	}
+	if payload.Status != "error" {
+		t.Errorf("payload.status = %q, want %q", payload.Status, "error")
+	}
+	if payload.ErrorCode != "PRECONDITION_FAILED" {
+		t.Errorf("payload.error_code = %q, want %q", payload.ErrorCode, "PRECONDITION_FAILED")
+	}
+	if payload.ExpectedETag != wantExpectedETag {
+		t.Errorf("payload.expected_etag = %q, want %q", payload.ExpectedETag, wantExpectedETag)
+	}
+	if payload.CurrentETag != wantCurrentETag {
+		t.Errorf("payload.current_etag = %q, want %q", payload.CurrentETag, wantCurrentETag)
+	}
+	if !strings.Contains(payload.Message, "rowlite_list") || !strings.Contains(payload.Message, "rowlite_get_structure") {
+		t.Errorf("payload.message should instruct re-reading via rowlite_list or rowlite_get_structure, got: %q", payload.Message)
+	}
+}
+
+func TestMCPSessionETag_ConflictAndRecovery(t *testing.T) {
+	readTools := []string{"rowlite_list", "rowlite_get_structure"}
+	writeOps := []struct {
+		name      string
+		tool      string
+		buildArgs func(fileJSON []byte) string
+	}{
+		{
+			name: "append",
+			tool: "rowlite_append",
+			buildArgs: func(fileJSON []byte) string {
+				return fmt.Sprintf(`{"file":%s,"row":{"id":99,"name":"Appended"}}`, fileJSON)
+			},
+		},
+		{
+			name: "update",
+			tool: "rowlite_update",
+			buildArgs: func(fileJSON []byte) string {
+				return fmt.Sprintf(`{"file":%s,"where":["id == 1"],"set":{"name":"Updated"}}`, fileJSON)
+			},
+		},
+		{
+			name: "delete",
+			tool: "rowlite_delete",
+			buildArgs: func(fileJSON []byte) string {
+				return fmt.Sprintf(`{"file":%s,"where":["id == 1"]}`, fileJSON)
+			},
+		},
+		{
+			name: "sort",
+			tool: "rowlite_sort",
+			buildArgs: func(fileJSON []byte) string {
+				return fmt.Sprintf(`{"file":%s,"by":"id:desc"}`, fileJSON)
+			},
+		},
+	}
+
+	for _, readTool := range readTools {
+		for _, op := range writeOps {
+			t.Run(readTool+"_then_"+op.name, func(t *testing.T) {
+				ctx := context.Background()
+				session := connectTestMCPClient(t)
+
+				tmpDir := t.TempDir()
+				filePath := filepath.Join(tmpDir, "table.md")
+				initial := "| id | name |\n| --- | --- |\n| 1 | Alice |\n| 2 | Bob |\n"
+				if err := os.WriteFile(filePath, []byte(initial), 0644); err != nil {
+					t.Fatalf("WriteFile failed: %v", err)
+				}
+				initialETag, err := core.ComputeFileETag(filePath)
+				if err != nil {
+					t.Fatalf("ComputeFileETag failed: %v", err)
+				}
+
+				fileJSON, err := json.Marshal(filePath)
+				if err != nil {
+					t.Fatalf("json.Marshal failed: %v", err)
+				}
+
+				// 1. Read table in session to record initialETag
+				readRes, err := callMCPToolRaw(t, ctx, session, readTool, fmt.Sprintf(`{"file":%s}`, fileJSON))
+				if err != nil || readRes.IsError {
+					t.Fatalf("%s failed: err=%v text=%s", readTool, err, mcpResultText(readRes))
+				}
+
+				// 2. External modification outside the MCP session
+				external := "| id | name |\n| --- | --- |\n| 1 | Alice |\n| 2 | Bob |\n| 3 | External |\n"
+				if err := os.WriteFile(filePath, []byte(external), 0644); err != nil {
+					t.Fatalf("external WriteFile failed: %v", err)
+				}
+				externalETag, err := core.ComputeFileETag(filePath)
+				if err != nil {
+					t.Fatalf("ComputeFileETag failed: %v", err)
+				}
+				if externalETag == initialETag {
+					t.Fatalf("expected external edit to change ETag")
+				}
+
+				// 3. Write must fail with PRECONDITION_FAILED and leave file untouched
+				writeArgs := op.buildArgs(fileJSON)
+				res, err := callMCPToolRaw(t, ctx, session, op.tool, writeArgs)
+				assertPreconditionFailed(t, res, err, initialETag, externalETag)
+
+				afterConflict, err := os.ReadFile(filePath)
+				if err != nil {
+					t.Fatalf("ReadFile failed: %v", err)
+				}
+				if string(afterConflict) != external {
+					t.Fatalf("file was mutated despite PRECONDITION_FAILED:\ngot:\n%s\nwant:\n%s", string(afterConflict), external)
+				}
+
+				// 4. Re-read table to refresh session ETag
+				rereadRes, err := callMCPToolRaw(t, ctx, session, readTool, fmt.Sprintf(`{"file":%s}`, fileJSON))
+				if err != nil || rereadRes.IsError {
+					t.Fatalf("re-read %s failed: err=%v text=%s", readTool, err, mcpResultText(rereadRes))
+				}
+
+				// 5. Retry write must now succeed
+				retryRes, err := callMCPToolRaw(t, ctx, session, op.tool, writeArgs)
+				if err != nil || retryRes.IsError {
+					t.Fatalf("retried %s failed after re-read: err=%v text=%s", op.tool, err, mcpResultText(retryRes))
+				}
+			})
+		}
+	}
+}
+
+func TestMCPSessionETag_ChainedWrites(t *testing.T) {
+	ctx := context.Background()
+	session := connectTestMCPClient(t)
+
+	tmpDir := t.TempDir()
+	filePath := filepath.Join(tmpDir, "chained.md")
+	initial := "| id | name |\n| --- | --- |\n| 1 | Alice |\n| 2 | Bob |\n"
+	if err := os.WriteFile(filePath, []byte(initial), 0644); err != nil {
+		t.Fatalf("WriteFile failed: %v", err)
+	}
+	fileJSON, err := json.Marshal(filePath)
+	if err != nil {
+		t.Fatalf("json.Marshal failed: %v", err)
+	}
+
+	// Read once, then chain append -> update -> sort -> delete without re-reading
+	if res, err := callMCPToolRaw(t, ctx, session, "rowlite_list", fmt.Sprintf(`{"file":%s}`, fileJSON)); err != nil || res.IsError {
+		t.Fatalf("rowlite_list failed: err=%v text=%s", err, mcpResultText(res))
+	}
+	if res, err := callMCPToolRaw(t, ctx, session, "rowlite_append", fmt.Sprintf(`{"file":%s,"row":{"id":3,"name":"Charlie"}}`, fileJSON)); err != nil || res.IsError {
+		t.Fatalf("rowlite_append failed: err=%v text=%s", err, mcpResultText(res))
+	}
+	if res, err := callMCPToolRaw(t, ctx, session, "rowlite_update", fmt.Sprintf(`{"file":%s,"where":["id == 2"],"set":{"name":"Bobby"}}`, fileJSON)); err != nil || res.IsError {
+		t.Fatalf("rowlite_update failed: err=%v text=%s", err, mcpResultText(res))
+	}
+	if res, err := callMCPToolRaw(t, ctx, session, "rowlite_sort", fmt.Sprintf(`{"file":%s,"by":"id:desc"}`, fileJSON)); err != nil || res.IsError {
+		t.Fatalf("rowlite_sort failed: err=%v text=%s", err, mcpResultText(res))
+	}
+	if res, err := callMCPToolRaw(t, ctx, session, "rowlite_delete", fmt.Sprintf(`{"file":%s,"where":["id == 1"]}`, fileJSON)); err != nil || res.IsError {
+		t.Fatalf("rowlite_delete failed: err=%v text=%s", err, mcpResultText(res))
+	}
+
+	finalBytes, err := os.ReadFile(filePath)
+	if err != nil {
+		t.Fatalf("ReadFile failed: %v", err)
+	}
+	finalContent := string(finalBytes)
+	if !strings.Contains(finalContent, "| 3 | Charlie |") || !strings.Contains(finalContent, "| 2 | Bobby |") {
+		t.Errorf("unexpected final table content:\n%s", finalContent)
+	}
+	if strings.Contains(finalContent, "| 1 | Alice |") {
+		t.Errorf("expected row 1 to be deleted, got:\n%s", finalContent)
+	}
+}
+
+func TestMCPSessionETag_BlindFirstWriteTracksPostWriteETag(t *testing.T) {
+	ctx := context.Background()
+	session := connectTestMCPClient(t)
+
+	tmpDir := t.TempDir()
+	filePath := filepath.Join(tmpDir, "blind_write.md")
+	initial := "| id | name |\n| --- | --- |\n| 1 | Alice |\n"
+	if err := os.WriteFile(filePath, []byte(initial), 0644); err != nil {
+		t.Fatalf("WriteFile failed: %v", err)
+	}
+	fileJSON, err := json.Marshal(filePath)
+	if err != nil {
+		t.Fatalf("json.Marshal failed: %v", err)
+	}
+
+	// 1. First write without any prior read succeeds
+	res1, err := callMCPToolRaw(t, ctx, session, "rowlite_append", fmt.Sprintf(`{"file":%s,"row":{"id":2,"name":"Bob"}}`, fileJSON))
+	if err != nil || res1.IsError {
+		t.Fatalf("blind first rowlite_append failed: err=%v text=%s", err, mcpResultText(res1))
+	}
+	postWriteETag, err := core.ComputeFileETag(filePath)
+	if err != nil {
+		t.Fatalf("ComputeFileETag failed: %v", err)
+	}
+
+	// 2. External modification after blind write
+	external := "| id | name |\n| --- | --- |\n| 1 | Alice |\n| 2 | Bob |\n| 3 | External |\n"
+	if err := os.WriteFile(filePath, []byte(external), 0644); err != nil {
+		t.Fatalf("external WriteFile failed: %v", err)
+	}
+	externalETag, err := core.ComputeFileETag(filePath)
+	if err != nil {
+		t.Fatalf("ComputeFileETag failed: %v", err)
+	}
+
+	// 3. Subsequent write in same session must detect external edit
+	res2, err := callMCPToolRaw(t, ctx, session, "rowlite_update", fmt.Sprintf(`{"file":%s,"where":["id == 1"],"set":{"name":"Alicia"}}`, fileJSON))
+	assertPreconditionFailed(t, res2, err, postWriteETag, externalETag)
+}
+
+func TestMCPSessionETag_NormalizedFilePath(t *testing.T) {
+	ctx := context.Background()
+	session := connectTestMCPClient(t)
+
+	tmpDir := t.TempDir()
+	subDir := filepath.Join(tmpDir, "sub")
+	if err := os.MkdirAll(subDir, 0755); err != nil {
+		t.Fatalf("MkdirAll failed: %v", err)
+	}
+	canonicalPath := filepath.Join(tmpDir, "norm.md")
+	uncleanPath := filepath.Join(subDir, "..", "norm.md")
+	initial := "| id | name |\n| --- | --- |\n| 1 | Alice |\n"
+	if err := os.WriteFile(canonicalPath, []byte(initial), 0644); err != nil {
+		t.Fatalf("WriteFile failed: %v", err)
+	}
+	initialETag, err := core.ComputeFileETag(canonicalPath)
+	if err != nil {
+		t.Fatalf("ComputeFileETag failed: %v", err)
+	}
+
+	uncleanJSON, _ := json.Marshal(uncleanPath)
+	canonicalJSON, _ := json.Marshal(canonicalPath)
+
+	// Read with unclean path
+	if res, err := callMCPToolRaw(t, ctx, session, "rowlite_list", fmt.Sprintf(`{"file":%s}`, uncleanJSON)); err != nil || res.IsError {
+		t.Fatalf("rowlite_list failed: err=%v text=%s", err, mcpResultText(res))
+	}
+
+	// External edit
+	external := "| id | name |\n| --- | --- |\n| 1 | Changed |\n"
+	if err := os.WriteFile(canonicalPath, []byte(external), 0644); err != nil {
+		t.Fatalf("WriteFile failed: %v", err)
+	}
+	externalETag, err := core.ComputeFileETag(canonicalPath)
+	if err != nil {
+		t.Fatalf("ComputeFileETag failed: %v", err)
+	}
+
+	// Write with canonical path should still detect conflict
+	res, err := callMCPToolRaw(t, ctx, session, "rowlite_delete", fmt.Sprintf(`{"file":%s,"where":["id == 1"]}`, canonicalJSON))
+	assertPreconditionFailed(t, res, err, initialETag, externalETag)
+}
+
+func TestTableConfigCache_ConcurrentLastSeenETag(t *testing.T) {
+	cache := NewTableConfigCache()
+	tmpDir := t.TempDir()
+	filePath := filepath.Join(tmpDir, "concurrent.md")
+	if err := os.WriteFile(filePath, []byte("| id |\n| --- |\n| 1 |\n"), 0644); err != nil {
+		t.Fatalf("WriteFile failed: %v", err)
+	}
+
+	var wg sync.WaitGroup
+	for i := 0; i < 16; i++ {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			etag := fmt.Sprintf("etag%012d", id)
+			for j := 0; j < 50; j++ {
+				cache.SetLastSeenETag(filePath, etag)
+				_ = cache.GetLastSeenETag(filePath)
+				cache.RefreshLastSeenETag(filePath)
+			}
+		}(i)
+	}
+	wg.Wait()
+
+	if got := cache.GetLastSeenETag(filePath); got == "" {
+		t.Fatalf("expected non-empty lastSeenETag after concurrent updates")
 	}
 }

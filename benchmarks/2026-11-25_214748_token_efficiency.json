@@ -1,0 +1,768 @@
+{
+  "timestamp": "2026-11-25 21:47:48",
+  "model": "Deterministic Simulation (tiktoken cl100k_base)",
+  "benchmarks": [
+    {
+      "scenario": "point_update",
+      "scenario_name": "Point Update by Key",
+      "num_rows": 50,
+      "baseline_whole": {
+        "condition": "baseline_generic_file_tools",
+        "num_rows": 50,
+        "turn1_prompt_tokens": 253,
+        "subsequent_prompt_tokens": 5418,
+        "total_prompt_tokens": 5671,
+        "visible_completion_tokens": 1840,
+        "reasoning_tokens": 393,
+        "total_completion_tokens": 2233,
+        "cached_tokens": 0,
+        "total_tokens": 7904,
+        "turns": 3,
+        "wall_clock_seconds": 0.0019624000415205956,
+        "verified": true,
+        "verification_message": "Task 2 successfully updated to Status State 'active' with row integrity preserved.",
+        "final_output": "Task ID 2 Status State updated to active.",
+        "turn_records": [
+          {
+            "turn_number": 1,
+            "prompt_tokens": 253,
+            "completion_tokens": 23,
+            "reasoning_tokens": 45,
+            "cached_tokens": 0,
+            "total_tokens": 321,
+            "tool_calls": [
+              "read_file"
+            ],
+            "tool_results_bytes": 6400,
+            "latency_ms": 1.0790000669658184
+          },
+          {
+            "turn_number": 2,
+            "prompt_tokens": 1842,
+            "completion_tokens": 1807,
+            "reasoning_tokens": 323,
+            "cached_tokens": 0,
+            "total_tokens": 3972,
+            "tool_calls": [
+              "write_file"
+            ],
+            "tool_results_bytes": 26,
+            "latency_ms": 0.8258000016212463
+          },
+          {
+            "turn_number": 3,
+            "prompt_tokens": 3576,
+            "completion_tokens": 10,
+            "reasoning_tokens": 25,
+            "cached_tokens": 0,
+            "total_tokens": 3611,
+            "tool_calls": [],
+            "tool_results_bytes": 0,
+            "latency_ms": 0.03520003519952297
+          }
+        ],
+        "context_growth_tokens": 5418,
+        "cognitive_ratio": 0.21
+      },
+      "baseline_grep": {
+        "condition": "baseline_grep_replace",
+        "num_rows": 50,
+        "turn1_prompt_tokens": 564,
+        "subsequent_prompt_tokens": 1341,
+        "total_prompt_tokens": 1905,
+        "visible_completion_tokens": 135,
+        "reasoning_tokens": 105,
+        "total_completion_tokens": 240,
+        "cached_tokens": 0,
+        "total_tokens": 2145,
+        "turns": 3,
+        "wall_clock_seconds": 0.0033421001862734556,
+        "verified": true,
+        "verification_message": "Task 2 successfully updated to Status State 'active' with row integrity preserved.",
+        "final_output": "Task ID 2 Status State updated to active.",
+        "turn_records": [
+          {
+            "turn_number": 1,
+            "prompt_tokens": 564,
+            "completion_tokens": 29,
+            "reasoning_tokens": 40,
+            "cached_tokens": 0,
+            "total_tokens": 633,
+            "tool_calls": [
+              "grep_search"
+            ],
+            "tool_results_bytes": 121,
+            "latency_ms": 1.5262998640537262
+          },
+          {
+            "turn_number": 2,
+            "prompt_tokens": 619,
+            "completion_tokens": 96,
+            "reasoning_tokens": 45,
+            "cached_tokens": 0,
+            "total_tokens": 760,
+            "tool_calls": [
+              "replace_file_content"
+            ],
+            "tool_results_bytes": 35,
+            "latency_ms": 1.6487000975757837
+          },
+          {
+            "turn_number": 3,
+            "prompt_tokens": 722,
+            "completion_tokens": 10,
+            "reasoning_tokens": 20,
+            "cached_tokens": 0,
+            "total_tokens": 752,
+            "tool_calls": [],
+            "tool_results_bytes": 0,
+            "latency_ms": 0.12779980897903442
+          }
+        ],
+        "context_growth_tokens": 1341,
+        "cognitive_ratio": 0.78
+      },
+      "rowlite": {
+        "condition": "rowlite_mcp_tools",
+        "num_rows": 50,
+        "turn1_prompt_tokens": 997,
+        "subsequent_prompt_tokens": 1042,
+        "total_prompt_tokens": 2039,
+        "visible_completion_tokens": 57,
+        "reasoning_tokens": 75,
+        "total_completion_tokens": 132,
+        "cached_tokens": 0,
+        "total_tokens": 2171,
+        "turns": 2,
+        "wall_clock_seconds": 0.07981920009478927,
+        "verified": true,
+        "verification_message": "Task 2 successfully updated to Status State 'active' with row integrity preserved.",
+        "final_output": "Operation 'point_update' completed successfully via Rowlite.",
+        "turn_records": [
+          {
+            "turn_number": 1,
+            "prompt_tokens": 997,
+            "completion_tokens": 42,
+            "reasoning_tokens": 55,
+            "cached_tokens": 0,
+            "total_tokens": 1094,
+            "tool_calls": [
+              "rowlite_update"
+            ],
+            "tool_results_bytes": 29,
+            "latency_ms": 79.70859995111823
+          },
+          {
+            "turn_number": 2,
+            "prompt_tokens": 1042,
+            "completion_tokens": 15,
+            "reasoning_tokens": 20,
+            "cached_tokens": 0,
+            "total_tokens": 1077,
+            "tool_calls": [],
+            "tool_results_bytes": 0,
+            "latency_ms": 0.0926000066101551
+          }
+        ],
+        "context_growth_tokens": 1042,
+        "cognitive_ratio": 1.32
+      },
+      "savings_vs_whole_pct": 72.5328947368421,
+      "savings_vs_grep_pct": -1.2121212121212122
+    },
+    {
+      "scenario": "batch_update",
+      "scenario_name": "Batch Conditional Update",
+      "num_rows": 50,
+      "baseline_whole": {
+        "condition": "baseline_generic_file_tools",
+        "num_rows": 50,
+        "turn1_prompt_tokens": 260,
+        "subsequent_prompt_tokens": 5442,
+        "total_prompt_tokens": 5702,
+        "visible_completion_tokens": 1850,
+        "reasoning_tokens": 545,
+        "total_completion_tokens": 2395,
+        "cached_tokens": 0,
+        "total_tokens": 8097,
+        "turns": 3,
+        "wall_clock_seconds": 0.0018657001201063395,
+        "verified": true,
+        "verification_message": "All 11 rows matching Priority Level='high' have Status State='in_progress'.",
+        "final_output": "All high priority tasks set to in_progress.",
+        "turn_records": [
+          {
+            "turn_number": 1,
+            "prompt_tokens": 260,
+            "completion_tokens": 23,
+            "reasoning_tokens": 45,
+            "cached_tokens": 0,
+            "total_tokens": 328,
+            "tool_calls": [
+              "read_file"
+            ],
+            "tool_results_bytes": 6400,
+            "latency_ms": 1.117300009354949
+          },
+          {
+            "turn_number": 2,
+            "prompt_tokens": 1849,
+            "completion_tokens": 1817,
+            "reasoning_tokens": 470,
+            "cached_tokens": 0,
+            "total_tokens": 4136,
+            "tool_calls": [
+              "write_file"
+            ],
+            "tool_results_bytes": 26,
+            "latency_ms": 0.6961000617593527
+          },
+          {
+            "turn_number": 3,
+            "prompt_tokens": 3593,
+            "completion_tokens": 10,
+            "reasoning_tokens": 30,
+            "cached_tokens": 0,
+            "total_tokens": 3633,
+            "tool_calls": [],
+            "tool_results_bytes": 0,
+            "latency_ms": 0.03400002606213093
+          }
+        ],
+        "context_growth_tokens": 5442,
+        "cognitive_ratio": 0.29
+      },
+      "baseline_grep": {
+        "condition": "baseline_grep_replace",
+        "num_rows": 50,
+        "turn1_prompt_tokens": 571,
+        "subsequent_prompt_tokens": 3704,
+        "total_prompt_tokens": 4275,
+        "visible_completion_tokens": 1856,
+        "reasoning_tokens": 438,
+        "total_completion_tokens": 2294,
+        "cached_tokens": 0,
+        "total_tokens": 6569,
+        "turns": 3,
+        "wall_clock_seconds": 0.007735199993476272,
+        "verified": true,
+        "verification_message": "All 11 rows matching Priority Level='high' have Status State='in_progress'.",
+        "final_output": "All high priority tasks set to in_progress.",
+        "turn_records": [
+          {
+            "turn_number": 1,
+            "prompt_tokens": 571,
+            "completion_tokens": 29,
+            "reasoning_tokens": 50,
+            "cached_tokens": 0,
+            "total_tokens": 650,
+            "tool_calls": [
+              "grep_search"
+            ],
+            "tool_results_bytes": 1566,
+            "latency_ms": 2.373300027102232
+          },
+          {
+            "turn_number": 2,
+            "prompt_tokens": 980,
+            "completion_tokens": 1817,
+            "reasoning_tokens": 363,
+            "cached_tokens": 0,
+            "total_tokens": 3160,
+            "tool_calls": [
+              "write_file"
+            ],
+            "tool_results_bytes": 26,
+            "latency_ms": 5.259600002318621
+          },
+          {
+            "turn_number": 3,
+            "prompt_tokens": 2724,
+            "completion_tokens": 10,
+            "reasoning_tokens": 25,
+            "cached_tokens": 0,
+            "total_tokens": 2759,
+            "tool_calls": [],
+            "tool_results_bytes": 0,
+            "latency_ms": 0.06869994103908539
+          }
+        ],
+        "context_growth_tokens": 3704,
+        "cognitive_ratio": 0.24
+      },
+      "rowlite": {
+        "condition": "rowlite_mcp_tools",
+        "num_rows": 50,
+        "turn1_prompt_tokens": 1004,
+        "subsequent_prompt_tokens": 1053,
+        "total_prompt_tokens": 2057,
+        "visible_completion_tokens": 61,
+        "reasoning_tokens": 80,
+        "total_completion_tokens": 141,
+        "cached_tokens": 0,
+        "total_tokens": 2198,
+        "turns": 2,
+        "wall_clock_seconds": 0.0825596998911351,
+        "verified": true,
+        "verification_message": "All 11 rows matching Priority Level='high' have Status State='in_progress'.",
+        "final_output": "Operation 'batch_update' completed successfully via Rowlite.",
+        "turn_records": [
+          {
+            "turn_number": 1,
+            "prompt_tokens": 1004,
+            "completion_tokens": 46,
+            "reasoning_tokens": 60,
+            "cached_tokens": 0,
+            "total_tokens": 1110,
+            "tool_calls": [
+              "rowlite_update"
+            ],
+            "tool_results_bytes": 30,
+            "latency_ms": 82.4529998935759
+          },
+          {
+            "turn_number": 2,
+            "prompt_tokens": 1053,
+            "completion_tokens": 15,
+            "reasoning_tokens": 20,
+            "cached_tokens": 0,
+            "total_tokens": 1088,
+            "tool_calls": [],
+            "tool_results_bytes": 0,
+            "latency_ms": 0.09280000813305378
+          }
+        ],
+        "context_growth_tokens": 1053,
+        "cognitive_ratio": 1.31
+      },
+      "savings_vs_whole_pct": 72.85414350994195,
+      "savings_vs_grep_pct": 66.53980818998325
+    },
+    {
+      "scenario": "append",
+      "scenario_name": "Auto-Increment Append",
+      "num_rows": 50,
+      "baseline_whole": {
+        "condition": "baseline_generic_file_tools",
+        "num_rows": 50,
+        "turn1_prompt_tokens": 272,
+        "subsequent_prompt_tokens": 5479,
+        "total_prompt_tokens": 5751,
+        "visible_completion_tokens": 1861,
+        "reasoning_tokens": 384,
+        "total_completion_tokens": 2245,
+        "cached_tokens": 0,
+        "total_tokens": 7996,
+        "turns": 3,
+        "wall_clock_seconds": 0.0019096999894827604,
+        "verified": true,
+        "verification_message": "Appended row verified: Task ID '51', Description 'Deploy OAuth2 gateway', Category 'DevOps & CI/CD', Priority 'high', Status 'active', Score '99', Created At '2026-10-05 12:00:00'.",
+        "final_output": "Appended new task with Task ID 51.",
+        "turn_records": [
+          {
+            "turn_number": 1,
+            "prompt_tokens": 272,
+            "completion_tokens": 23,
+            "reasoning_tokens": 45,
+            "cached_tokens": 0,
+            "total_tokens": 340,
+            "tool_calls": [
+              "read_file"
+            ],
+            "tool_results_bytes": 6400,
+            "latency_ms": 1.2060001026839018
+          },
+          {
+            "turn_number": 2,
+            "prompt_tokens": 1861,
+            "completion_tokens": 1830,
+            "reasoning_tokens": 314,
+            "cached_tokens": 0,
+            "total_tokens": 4005,
+            "tool_calls": [
+              "write_file"
+            ],
+            "tool_results_bytes": 26,
+            "latency_ms": 0.6494999397546053
+          },
+          {
+            "turn_number": 3,
+            "prompt_tokens": 3618,
+            "completion_tokens": 8,
+            "reasoning_tokens": 25,
+            "cached_tokens": 0,
+            "total_tokens": 3651,
+            "tool_calls": [],
+            "tool_results_bytes": 0,
+            "latency_ms": 0.03609992563724518
+          }
+        ],
+        "context_growth_tokens": 5479,
+        "cognitive_ratio": 0.21
+      },
+      "baseline_grep": {
+        "condition": "baseline_grep_replace",
+        "num_rows": 50,
+        "turn1_prompt_tokens": 583,
+        "subsequent_prompt_tokens": 3465,
+        "total_prompt_tokens": 4048,
+        "visible_completion_tokens": 1871,
+        "reasoning_tokens": 190,
+        "total_completion_tokens": 2061,
+        "cached_tokens": 0,
+        "total_tokens": 6109,
+        "turns": 3,
+        "wall_clock_seconds": 0.0029187998734414577,
+        "verified": true,
+        "verification_message": "Appended row verified: Task ID '51', Description 'Deploy OAuth2 gateway', Category 'DevOps & CI/CD', Priority 'high', Status 'active', Score '99', Created At '2026-10-05 12:00:00'.",
+        "final_output": "Appended new task with Task ID 51.",
+        "turn_records": [
+          {
+            "turn_number": 1,
+            "prompt_tokens": 583,
+            "completion_tokens": 33,
+            "reasoning_tokens": 50,
+            "cached_tokens": 0,
+            "total_tokens": 666,
+            "tool_calls": [
+              "read_file"
+            ],
+            "tool_results_bytes": 990,
+            "latency_ms": 1.5128999948501587
+          },
+          {
+            "turn_number": 2,
+            "prompt_tokens": 854,
+            "completion_tokens": 1830,
+            "reasoning_tokens": 120,
+            "cached_tokens": 0,
+            "total_tokens": 2804,
+            "tool_calls": [
+              "write_file"
+            ],
+            "tool_results_bytes": 26,
+            "latency_ms": 1.3170000165700912
+          },
+          {
+            "turn_number": 3,
+            "prompt_tokens": 2611,
+            "completion_tokens": 8,
+            "reasoning_tokens": 20,
+            "cached_tokens": 0,
+            "total_tokens": 2639,
+            "tool_calls": [],
+            "tool_results_bytes": 0,
+            "latency_ms": 0.06280001252889633
+          }
+        ],
+        "context_growth_tokens": 3465,
+        "cognitive_ratio": 0.1
+      },
+      "rowlite": {
+        "condition": "rowlite_mcp_tools",
+        "num_rows": 50,
+        "turn1_prompt_tokens": 1016,
+        "subsequent_prompt_tokens": 1085,
+        "total_prompt_tokens": 2101,
+        "visible_completion_tokens": 84,
+        "reasoning_tokens": 70,
+        "total_completion_tokens": 154,
+        "cached_tokens": 0,
+        "total_tokens": 2255,
+        "turns": 2,
+        "wall_clock_seconds": 0.08262060000561178,
+        "verified": true,
+        "verification_message": "Appended row verified: Task ID '51', Description 'Deploy OAuth2 gateway', Category 'DevOps & CI/CD', Priority 'high', Status 'active', Score '99', Created At '2026-11-25 21:47:48'.",
+        "final_output": "Operation 'append' completed successfully via Rowlite.",
+        "turn_records": [
+          {
+            "turn_number": 1,
+            "prompt_tokens": 1016,
+            "completion_tokens": 71,
+            "reasoning_tokens": 50,
+            "cached_tokens": 0,
+            "total_tokens": 1137,
+            "tool_calls": [
+              "rowlite_append"
+            ],
+            "tool_results_bytes": 25,
+            "latency_ms": 82.4917999561876
+          },
+          {
+            "turn_number": 2,
+            "prompt_tokens": 1085,
+            "completion_tokens": 13,
+            "reasoning_tokens": 20,
+            "cached_tokens": 0,
+            "total_tokens": 1118,
+            "tool_calls": [],
+            "tool_results_bytes": 0,
+            "latency_ms": 0.11190003715455532
+          }
+        ],
+        "context_growth_tokens": 1085,
+        "cognitive_ratio": 0.83
+      },
+      "savings_vs_whole_pct": 71.7983991995998,
+      "savings_vs_grep_pct": 63.08724832214765
+    },
+    {
+      "scenario": "query",
+      "scenario_name": "Bounded Slicing Query",
+      "num_rows": 50,
+      "baseline_whole": {
+        "condition": "baseline_generic_file_tools",
+        "num_rows": 50,
+        "turn1_prompt_tokens": 253,
+        "subsequent_prompt_tokens": 1842,
+        "total_prompt_tokens": 2095,
+        "visible_completion_tokens": 53,
+        "reasoning_tokens": 300,
+        "total_completion_tokens": 353,
+        "cached_tokens": 0,
+        "total_tokens": 2448,
+        "turns": 2,
+        "wall_clock_seconds": 0.0022805999033153057,
+        "verified": true,
+        "verification_message": "Table intact with 40 rows.",
+        "final_output": "Found 3 tasks in Security & Auth: Task 4 (Resolve memory leak), Task 11 (Special Tag #11), Task 18 (Resolve memory leak).",
+        "turn_records": [
+          {
+            "turn_number": 1,
+            "prompt_tokens": 253,
+            "completion_tokens": 23,
+            "reasoning_tokens": 45,
+            "cached_tokens": 0,
+            "total_tokens": 321,
+            "tool_calls": [
+              "read_file"
+            ],
+            "tool_results_bytes": 6400,
+            "latency_ms": 2.147899940609932
+          },
+          {
+            "turn_number": 2,
+            "prompt_tokens": 1842,
+            "completion_tokens": 30,
+            "reasoning_tokens": 255,
+            "cached_tokens": 0,
+            "total_tokens": 2127,
+            "tool_calls": [],
+            "tool_results_bytes": 0,
+            "latency_ms": 0.08150003850460052
+          }
+        ],
+        "context_growth_tokens": 1842,
+        "cognitive_ratio": 5.66
+      },
+      "baseline_grep": {
+        "condition": "baseline_grep_replace",
+        "num_rows": 50,
+        "turn1_prompt_tokens": 564,
+        "subsequent_prompt_tokens": 819,
+        "total_prompt_tokens": 1383,
+        "visible_completion_tokens": 62,
+        "reasoning_tokens": 100,
+        "total_completion_tokens": 162,
+        "cached_tokens": 0,
+        "total_tokens": 1545,
+        "turns": 2,
+        "wall_clock_seconds": 0.0013945999089628458,
+        "verified": true,
+        "verification_message": "Table intact with 40 rows.",
+        "final_output": "Found 3 tasks in Security & Auth: Task 4 (Resolve memory leak), Task 11 (Special Tag #11), Task 18 (Resolve memory leak).",
+        "turn_records": [
+          {
+            "turn_number": 1,
+            "prompt_tokens": 564,
+            "completion_tokens": 32,
+            "reasoning_tokens": 40,
+            "cached_tokens": 0,
+            "total_tokens": 636,
+            "tool_calls": [
+              "grep_search"
+            ],
+            "tool_results_bytes": 929,
+            "latency_ms": 1.3352001551538706
+          },
+          {
+            "turn_number": 2,
+            "prompt_tokens": 819,
+            "completion_tokens": 30,
+            "reasoning_tokens": 60,
+            "cached_tokens": 0,
+            "total_tokens": 909,
+            "tool_calls": [],
+            "tool_results_bytes": 0,
+            "latency_ms": 0.04739989526569843
+          }
+        ],
+        "context_growth_tokens": 819,
+        "cognitive_ratio": 1.61
+      },
+      "rowlite": {
+        "condition": "rowlite_mcp_tools",
+        "num_rows": 50,
+        "turn1_prompt_tokens": 997,
+        "subsequent_prompt_tokens": 1164,
+        "total_prompt_tokens": 2161,
+        "visible_completion_tokens": 53,
+        "reasoning_tokens": 65,
+        "total_completion_tokens": 118,
+        "cached_tokens": 0,
+        "total_tokens": 2279,
+        "turns": 2,
+        "wall_clock_seconds": 0.0017558999825268984,
+        "verified": true,
+        "verification_message": "Table intact with 40 rows.",
+        "final_output": "Operation 'query' completed successfully via Rowlite.",
+        "turn_records": [
+          {
+            "turn_number": 1,
+            "prompt_tokens": 997,
+            "completion_tokens": 40,
+            "reasoning_tokens": 45,
+            "cached_tokens": 0,
+            "total_tokens": 1082,
+            "tool_calls": [
+              "rowlite_list"
+            ],
+            "tool_results_bytes": 532,
+            "latency_ms": 1.6618999652564526
+          },
+          {
+            "turn_number": 2,
+            "prompt_tokens": 1164,
+            "completion_tokens": 13,
+            "reasoning_tokens": 20,
+            "cached_tokens": 0,
+            "total_tokens": 1197,
+            "tool_calls": [],
+            "tool_results_bytes": 0,
+            "latency_ms": 0.0817000400274992
+          }
+        ],
+        "context_growth_tokens": 1164,
+        "cognitive_ratio": 1.23
+      },
+      "savings_vs_whole_pct": 6.90359477124183,
+      "savings_vs_grep_pct": -47.50809061488673
+    }
+  ],
+  "schema_data": {
+    "timestamp": "2026-11-25T21:47:47.767449",
+    "total_tools": 8,
+    "total_properties": 28,
+    "tools_bytes": 3414,
+    "tools_tokens": 853,
+    "total_bytes": 3552,
+    "total_tokens": 887,
+    "instructions": {
+      "text": "Markdown GFM table engine. Filter syntax for 'where': 'Col == val' (operators: ==, !=, like, regex). Sort syntax: 'Col:asc' or 'Col:desc'.",
+      "bytes": 138,
+      "tokens": 34
+    },
+    "tools": {
+      "rowlite_append": {
+        "name": "rowlite_append",
+        "description": "Append a row to a Markdown table",
+        "properties_count": 2,
+        "properties": [
+          "file",
+          "row"
+        ],
+        "bytes": 320,
+        "tokens": 80
+      },
+      "rowlite_count": {
+        "name": "rowlite_count",
+        "description": "Count matching rows in a Markdown table",
+        "properties_count": 2,
+        "properties": [
+          "file",
+          "where"
+        ],
+        "bytes": 315,
+        "tokens": 78
+      },
+      "rowlite_delete": {
+        "name": "rowlite_delete",
+        "description": "Delete matching rows from a Markdown table",
+        "properties_count": 3,
+        "properties": [
+          "file",
+          "where",
+          "index"
+        ],
+        "bytes": 388,
+        "tokens": 97
+      },
+      "rowlite_get_structure": {
+        "name": "rowlite_get_structure",
+        "description": "Inspect table columns and constraints",
+        "properties_count": 1,
+        "properties": [
+          "file"
+        ],
+        "bytes": 254,
+        "tokens": 63
+      },
+      "rowlite_init": {
+        "name": "rowlite_init",
+        "description": "Initialize table columns and constraints",
+        "properties_count": 10,
+        "properties": [
+          "file",
+          "columns",
+          "unique",
+          "required",
+          "sort",
+          "autoincrement",
+          "audit",
+          "audit_insert",
+          "audit_edit",
+          "journal_log"
+        ],
+        "bytes": 929,
+        "tokens": 232
+      },
+      "rowlite_list": {
+        "name": "rowlite_list",
+        "description": "Query rows from a Markdown table",
+        "properties_count": 4,
+        "properties": [
+          "file",
+          "where",
+          "limit",
+          "offset"
+        ],
+        "bytes": 439,
+        "tokens": 109
+      },
+      "rowlite_sort": {
+        "name": "rowlite_sort",
+        "description": "Sort table rows in-place",
+        "properties_count": 2,
+        "properties": [
+          "file",
+          "by"
+        ],
+        "bytes": 289,
+        "tokens": 72
+      },
+      "rowlite_update": {
+        "name": "rowlite_update",
+        "description": "Update matching rows in a Markdown table",
+        "properties_count": 4,
+        "properties": [
+          "file",
+          "where",
+          "index",
+          "set"
+        ],
+        "bytes": 464,
+        "tokens": 116
+      }
+    }
+  }
+}

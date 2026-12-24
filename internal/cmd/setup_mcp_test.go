@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/pipik-roman/rowlite/internal/cmd"
@@ -256,6 +257,92 @@ func TestSetupMCPCmd_CrushFormat(t *testing.T) {
 	args, ok := rowliteConfig["args"].([]interface{})
 	if !ok || len(args) != 1 || args[0] != "mcp" {
 		t.Errorf("expected args ['mcp'], got %v", rowliteConfig["args"])
+	}
+}
+
+func TestSetupMCPCmd_SymlinkSafeAndPreservesPermissions(t *testing.T) {
+	wsDir := t.TempDir()
+	outsideDir := t.TempDir()
+
+	cursorDir := filepath.Join(wsDir, ".cursor")
+	if err := os.MkdirAll(cursorDir, 0755); err != nil {
+		t.Fatalf("MkdirAll failed: %v", err)
+	}
+
+	canaryPath := filepath.Join(outsideDir, "canary_mcp.txt")
+	const canaryContent = "ORIGINAL_CANARY_MCP"
+	if err := os.WriteFile(canaryPath, []byte(canaryContent), 0644); err != nil {
+		t.Fatalf("WriteFile canary failed: %v", err)
+	}
+
+	configPath := filepath.Join(cursorDir, "mcp.json")
+	symlinkPath := configPath + ".tmp"
+	symlinkCreated := true
+	if err := os.Symlink(canaryPath, symlinkPath); err != nil {
+		if runtime.GOOS == "windows" {
+			symlinkCreated = false
+		} else {
+			t.Fatalf("Symlink failed: %v", err)
+		}
+	}
+
+	origWd, err := os.Getwd()
+	if err != nil {
+		t.Fatalf("failed to get current wd: %v", err)
+	}
+	defer os.Chdir(origWd)
+	if err := os.Chdir(wsDir); err != nil {
+		t.Fatalf("failed to chdir to wsDir: %v", err)
+	}
+
+	// First run: creates new mcp.json with 0600 permissions without following .tmp symlink
+	c := silenceCmd(cmd.NewSetupMCPCmd())
+	var buf bytes.Buffer
+	c.SetOut(&buf)
+	c.SetArgs([]string{"--client", "cursor", "--scale", "workspace"})
+	if err := c.Execute(); err != nil {
+		t.Fatalf("setup-mcp command failed: %v", err)
+	}
+
+	if symlinkCreated {
+		gotCanary, err := os.ReadFile(canaryPath)
+		if err != nil {
+			t.Fatalf("ReadFile canary failed: %v", err)
+		}
+		if string(gotCanary) != canaryContent {
+			t.Fatalf("canary file was modified via .tmp symlink: got %q, want %q", string(gotCanary), canaryContent)
+		}
+	}
+
+	if runtime.GOOS != "windows" {
+		info, err := os.Stat(configPath)
+		if err != nil {
+			t.Fatalf("Stat failed: %v", err)
+		}
+		if gotPerm := info.Mode().Perm(); gotPerm != 0600 {
+			t.Errorf("new mcp.json permissions = %#o, want 0600", gotPerm)
+		}
+
+		// Second run: preserves custom existing permissions (e.g. 0640)
+		if err := os.Chmod(configPath, 0640); err != nil {
+			t.Fatalf("Chmod failed: %v", err)
+		}
+
+		c2 := silenceCmd(cmd.NewSetupMCPCmd())
+		var buf2 bytes.Buffer
+		c2.SetOut(&buf2)
+		c2.SetArgs([]string{"--client", "cursor", "--scale", "workspace"})
+		if err := c2.Execute(); err != nil {
+			t.Fatalf("second setup-mcp command failed: %v", err)
+		}
+
+		info2, err := os.Stat(configPath)
+		if err != nil {
+			t.Fatalf("Stat after second run failed: %v", err)
+		}
+		if gotPerm := info2.Mode().Perm(); gotPerm != 0640 {
+			t.Errorf("preserved mcp.json permissions = %#o, want 0640", gotPerm)
+		}
 	}
 }
 

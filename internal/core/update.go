@@ -97,6 +97,18 @@ func ApplyRowUpdate(
 		mutatedMap[canonicalName] = newVal
 	}
 
+	// Defense-in-depth: check required constraints on modified columns
+	for _, reqIdx := range cfg.RequiredIndices {
+		if reqIdx < len(headers) {
+			reqCol := headers[reqIdx]
+			if newVal, ok := mutatedMap[reqCol]; ok {
+				if strings.TrimSpace(newVal) == "" {
+					return nil, nil, fmt.Errorf("constraint violation: column %q is required and cannot be set to empty", reqCol)
+				}
+			}
+		}
+	}
+
 	// Auto-stamp edit audit columns if not explicitly overridden
 	for _, colIdx := range cfg.AuditIndices {
 		if colIdx < len(headers) {
@@ -163,6 +175,18 @@ func UpdateWithOptions(
 			return 0, err
 		}
 		resolvedUpdates[canonicalName] = v
+	}
+
+	// Step 3b: Fast-path constraint violation check for required columns
+	for _, reqIdx := range cfg.RequiredIndices {
+		if reqIdx < len(headers) {
+			reqCol := headers[reqIdx]
+			if newVal, ok := resolvedUpdates[reqCol]; ok {
+				if strings.TrimSpace(newVal) == "" {
+					return 0, fmt.Errorf("constraint violation: column %q is required and cannot be set to empty", reqCol)
+				}
+			}
+		}
 	}
 
 	// Step 4: Parse WHERE filters
@@ -348,6 +372,11 @@ func streamUpdateWorkfile(
 	seenBatchKeys := make(map[string]bool)
 	seenUntouchedKeys := make(map[string]bool)
 
+	boundFilters, err := CompileFilters(cfg.Headers, filters)
+	if err != nil {
+		return 0, err
+	}
+
 	// Single-Pass execution for forward queries (StrategyEarlyExit, StrategyAll)
 	if (plan.Strategy == StrategyEarlyExit || plan.Strategy == StrategyAll) && !plan.FallbackSlicing {
 		matchCount := 0
@@ -372,10 +401,7 @@ func streamUpdateWorkfile(
 				return []RowAction{{Type: ActionKeep}}, nil
 			}
 
-			matched, err := MatchesRow(cfg.Headers, cells, filters)
-			if err != nil {
-				return nil, err
-			}
+			matched := MatchesRowBound(cells, boundFilters)
 
 			if matched {
 				isTargeted := plan.MatchesTarget(matchCount)

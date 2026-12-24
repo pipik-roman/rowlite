@@ -1372,6 +1372,123 @@ func TestDeleteCmd_OCC(t *testing.T) {
 	}
 }
 
+func TestInitCmd_RequiredFlag(t *testing.T) {
+	tmpDir := t.TempDir()
+	dbPath := filepath.Join(tmpDir, "req_init.md")
+
+	// 1. Success with -r shorthand and multiple columns
+	c := silenceCmd(cmd.NewInitCmd())
+	var buf bytes.Buffer
+	c.SetOut(&buf)
+	c.SetArgs([]string{dbPath, "--columns", "id,task,status", "-r", "task,status"})
+
+	err := c.Execute()
+	if err != nil {
+		t.Fatalf("init command with -r flag failed: %v", err)
+	}
+
+	data, err := os.ReadFile(dbPath)
+	if err != nil {
+		t.Fatalf("failed to read created file: %v", err)
+	}
+	content := string(data)
+	if !strings.Contains(content, "required: [task, status]") {
+		t.Errorf("expected frontmatter to contain 'required: [task, status]', got:\n%s", content)
+	}
+
+	// 2. Failure with invalid required column
+	invalidPath := filepath.Join(tmpDir, "invalid_col.md")
+	c2 := silenceCmd(cmd.NewInitCmd())
+	c2.SetArgs([]string{invalidPath, "--columns", "id,task", "--required", "nonexistent"})
+	err = c2.Execute()
+	if err == nil {
+		t.Fatalf("expected init to fail with invalid required column, got nil")
+	}
+	if !strings.Contains(err.Error(), "required column") {
+		t.Errorf("expected error mentioning required column, got: %v", err)
+	}
+}
+
+func TestStructureCmd_RequiredColumns(t *testing.T) {
+	tmpDir := t.TempDir()
+	dbPath := filepath.Join(tmpDir, "struct_req.md")
+	content := `---
+rowlite:
+  required: [task, status]
+---
+| id | task | status |
+| --- | --- | --- |
+`
+	if err := os.WriteFile(dbPath, []byte(content), 0644); err != nil {
+		t.Fatalf("failed to write test table: %v", err)
+	}
+
+	structCmd := silenceCmd(cmd.NewStructureCmd())
+	var structBuf bytes.Buffer
+	structCmd.SetOut(&structBuf)
+	structCmd.SetArgs([]string{dbPath})
+
+	if err := structCmd.Execute(); err != nil {
+		t.Fatalf("structure command failed: %v", err)
+	}
+
+	out := structBuf.String()
+	if !strings.Contains(out, "Required Columns: task, status") {
+		t.Errorf("expected structure output to contain 'Required Columns: task, status', got:\n%s", out)
+	}
+}
+
+func TestAppendCmd_RequiredConstraint(t *testing.T) {
+	tmpDir := t.TempDir()
+	dbPath := filepath.Join(tmpDir, "append_req.md")
+	content := `---
+rowlite:
+  required: [task]
+---
+| id | task | status |
+| --- | --- | --- |
+`
+	if err := os.WriteFile(dbPath, []byte(content), 0644); err != nil {
+		t.Fatalf("failed to write test table: %v", err)
+	}
+
+	appendCmd := silenceCmd(cmd.NewAppendCmd())
+	appendCmd.SetArgs([]string{dbPath, `{"id":"1"}`})
+	err := appendCmd.Execute()
+	if err == nil {
+		t.Fatalf("expected append to fail when omitting required column 'task', but it succeeded")
+	}
+	if !strings.Contains(err.Error(), "constraint violation") {
+		t.Errorf("expected error containing 'constraint violation', got: %v", err)
+	}
+}
+
+func TestUpdateCmd_RequiredConstraint(t *testing.T) {
+	tmpDir := t.TempDir()
+	dbPath := filepath.Join(tmpDir, "update_req.md")
+	content := `---
+rowlite:
+  required: [task]
+---
+| id | task | status |
+| --- | --- | --- |
+| 1 | Original | TODO |
+`
+	if err := os.WriteFile(dbPath, []byte(content), 0644); err != nil {
+		t.Fatalf("failed to write test table: %v", err)
+	}
+
+	updateCmd := silenceCmd(cmd.NewUpdateCmd())
+	updateCmd.SetArgs([]string{dbPath, "--where", "id == 1", "--set", "task="})
+	err := updateCmd.Execute()
+	if err == nil {
+		t.Fatalf("expected update to fail when setting required column 'task' to empty, but it succeeded")
+	}
+	if !strings.Contains(err.Error(), "cannot be set to empty") {
+		t.Errorf("expected error containing 'cannot be set to empty', got: %v", err)
+	}
+}
+
 func TestAppendCmd_JSONPrimitives(t *testing.T) {
 	tmpDir := t.TempDir()
 	dbPath := filepath.Join(tmpDir, "posts.md")

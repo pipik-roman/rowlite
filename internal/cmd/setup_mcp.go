@@ -524,10 +524,42 @@ func upsertMCPConfig(configPath, execPath string, useZedFormat, useCrushFormat b
 	}
 	output = append(output, '\n')
 
-	tmpFile := configPath + ".tmp"
-	if err := os.WriteFile(tmpFile, output, 0600); err != nil {
+	perm := os.FileMode(0600)
+	if info, err := os.Lstat(configPath); err == nil && info.Mode().IsRegular() {
+		perm = info.Mode().Perm()
+	}
+
+	tempFile, err := os.CreateTemp(dir, ".rowlite-mcp-*.tmp")
+	if err != nil {
+		return fmt.Errorf("failed to create temporary file: %w", err)
+	}
+	tempPath := tempFile.Name()
+	renamed := false
+	defer func() {
+		if tempFile != nil {
+			_ = tempFile.Close()
+		}
+		if !renamed {
+			_ = os.Remove(tempPath)
+		}
+	}()
+
+	if err := tempFile.Chmod(perm); err != nil {
+		return fmt.Errorf("failed to set temporary file permissions: %w", err)
+	}
+
+	if _, err := tempFile.Write(output); err != nil {
 		return fmt.Errorf("failed to write temporary file: %w", err)
 	}
 
-	return os.Rename(tmpFile, configPath)
+	if err := tempFile.Close(); err != nil {
+		return fmt.Errorf("failed to close temporary file: %w", err)
+	}
+	tempFile = nil
+
+	if err := os.Rename(tempPath, configPath); err != nil {
+		return fmt.Errorf("failed to replace config file: %w", err)
+	}
+	renamed = true
+	return nil
 }

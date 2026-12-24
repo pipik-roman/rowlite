@@ -58,16 +58,24 @@ func StreamTransformTable(
 	if err != nil {
 		return 0, err
 	}
-	defer sourceFile.Close()
+	defer func() {
+		if sourceFile != nil {
+			_ = sourceFile.Close()
+		}
+	}()
 
-	tempPath := filePath + ".tmp"
-	tempFile, err := os.OpenFile(tempPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0644)
+	tempFile, tempPath, err := createAtomicTempFile(filePath, 0644)
 	if err != nil {
 		return 0, err
 	}
+	renamed := false
 	defer func() {
-		tempFile.Close()
-		_ = os.Remove(tempPath)
+		if tempFile != nil {
+			_ = tempFile.Close()
+		}
+		if !renamed {
+			_ = os.Remove(tempPath)
+		}
 	}()
 
 	writer := bufio.NewWriter(tempFile)
@@ -265,13 +273,20 @@ func StreamTransformTable(
 	}
 
 	// Close open file handles before atomic rename (critical on Windows)
-	tempFile.Close()
-	sourceFile.Close()
+	if err := tempFile.Close(); err != nil {
+		return 0, err
+	}
+	tempFile = nil
+	if err := sourceFile.Close(); err != nil {
+		return 0, err
+	}
+	sourceFile = nil
 
 	// Atomic swap
 	if err := os.Rename(tempPath, filePath); err != nil {
 		return 0, err
 	}
+	renamed = true
 
 	// Commit journal records
 	if cfg.JournalLog != "" {
@@ -814,6 +829,10 @@ func scanTableRows(
 	}
 
 	// Step 2: Stream and validate table data rows, invoking visitor on matched rows
+	boundFilters, err := CompileFilters(headers, filters)
+	if err != nil {
+		return TableConfig{}, err
+	}
 	physicalRowIdx := 0
 	for scanner.Scan() {
 		line := scanner.Text()
@@ -830,10 +849,7 @@ func scanTableRows(
 			return TableConfig{}, fmt.Errorf("inconsistent column count: row has %d columns, expected %d", len(cells), len(headers))
 		}
 
-		matched, err := MatchesRow(headers, cells, filters)
-		if err != nil {
-			return TableConfig{}, err
-		}
+		matched := MatchesRowBound(cells, boundFilters)
 
 		if matched && visitor != nil {
 			keepGoing, err := visitor(physicalRowIdx, cells)
@@ -1116,6 +1132,12 @@ func SelectRowsStream(headers []string, rows [][]string, filters []Filter, posOp
 	if err := posOpts.Validate(); err != nil {
 		return nil, err
 	}
+
+	boundFilters, err := CompileFilters(headers, filters)
+	if err != nil {
+		return nil, err
+	}
+
 	plan := PlanPushdown(posOpts)
 	if plan.Strategy == StrategyEarlyExit && plan.MaxMatches <= 0 {
 		return MatchedRows{}, nil
@@ -1134,10 +1156,7 @@ func SelectRowsStream(headers []string, rows [][]string, filters []Filter, posOp
 	matchCount := 0
 
 	for physicalRowIdx, row := range rows {
-		matched, err := MatchesRow(headers, row, filters)
-		if err != nil {
-			return nil, err
-		}
+		matched := MatchesRowBound(row, boundFilters)
 
 		if matched {
 			rowItem := MatchedRow{

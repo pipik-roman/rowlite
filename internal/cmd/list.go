@@ -1,13 +1,16 @@
 package cmd
 
 import (
+	"bufio"
+	"cmp"
 	"encoding/csv"
-	"encoding/json"
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/rivo/uniseg"
 	"github.com/spf13/cobra"
@@ -172,6 +175,434 @@ func (p PrettyRenderer) Render(out io.Writer, headers []string, rows [][]string)
 	return err
 }
 
+const (
+	jsonStreamBufferSize = 64 * 1024
+	jsonHexDigits        = "0123456789abcdef"
+)
+
+type jsonColumn struct {
+	key        string
+	encodedKey string
+	colIdx     int
+	isRowIndex bool
+}
+
+// buildJSONColumnPlan deduplicates headers with last-column-wins semantics,
+// optionally inserts "__row_index__" (overwritten if a header has the same name),
+// sorts columns once by key name, and pre-encodes each key as `"<escaped>": `.
+func buildJSONColumnPlan(headers []string, includeRowIndex bool) []jsonColumn {
+	capHint := len(headers)
+	if includeRowIndex {
+		capHint++
+	}
+	cols := make([]jsonColumn, 0, capHint)
+
+	if includeRowIndex {
+		cols = append(cols, jsonColumn{
+			key:        "__row_index__",
+			colIdx:     -1,
+			isRowIndex: true,
+		})
+	}
+
+	if capHint <= 32 {
+		for colIdx, h := range headers {
+			found := false
+			for i := range cols {
+				if cols[i].key == h {
+					cols[i].colIdx = colIdx
+					cols[i].isRowIndex = false
+					found = true
+					break
+				}
+			}
+			if !found {
+				cols = append(cols, jsonColumn{
+					key:    h,
+					colIdx: colIdx,
+				})
+			}
+		}
+	} else {
+		seen := make(map[string]int, capHint)
+		if includeRowIndex {
+			seen["__row_index__"] = 0
+		}
+		for colIdx, h := range headers {
+			if idx, ok := seen[h]; ok {
+				cols[idx].colIdx = colIdx
+				cols[idx].isRowIndex = false
+			} else {
+				seen[h] = len(cols)
+				cols = append(cols, jsonColumn{
+					key:    h,
+					colIdx: colIdx,
+				})
+			}
+		}
+	}
+
+	slices.SortFunc(cols, func(a, b jsonColumn) int {
+		return cmp.Compare(a.key, b.key)
+	})
+
+	// Pre-encode all keys into a single contiguous buffer to minimize allocations.
+	totalLen := 0
+	for i := range cols {
+		totalLen += len(cols[i].key) + 4 // `"key": `
+	}
+	buf := make([]byte, 0, totalLen)
+	offsets := make([][2]int, len(cols))
+	for i := range cols {
+		start := len(buf)
+		buf = appendJSONString(buf, cols[i].key)
+		buf = append(buf, ':', ' ')
+		offsets[i] = [2]int{start, len(buf)}
+	}
+	encodedAll := string(buf)
+	for i := range cols {
+		cols[i].encodedKey = encodedAll[offsets[i][0]:offsets[i][1]]
+	}
+
+	return cols
+}
+
+// appendJSONString appends s as a JSON string literal matching encoding/json with SetEscapeHTML(false).
+func appendJSONString(dst []byte, s string) []byte {
+	dst = append(dst, '"')
+	start := 0
+	for i := 0; i < len(s); {
+		if b := s[i]; b < utf8.RuneSelf {
+			if b >= 0x20 && b != '\\' && b != '"' {
+				i++
+				continue
+			}
+			if start < i {
+				dst = append(dst, s[start:i]...)
+			}
+			switch b {
+			case '\\', '"':
+				dst = append(dst, '\\', b)
+			case '\b':
+				dst = append(dst, '\\', 'b')
+			case '\f':
+				dst = append(dst, '\\', 'f')
+			case '\n':
+				dst = append(dst, '\\', 'n')
+			case '\r':
+				dst = append(dst, '\\', 'r')
+			case '\t':
+				dst = append(dst, '\\', 't')
+			default:
+				dst = append(dst, '\\', 'u', '0', '0', jsonHexDigits[b>>4], jsonHexDigits[b&0xF])
+			}
+			i++
+			start = i
+			continue
+		}
+		c, size := utf8.DecodeRuneInString(s[i:])
+		if c == utf8.RuneError && size == 1 {
+			if start < i {
+				dst = append(dst, s[start:i]...)
+			}
+			dst = append(dst, `\ufffd`...)
+			i += size
+			start = i
+			continue
+		}
+		if c == '\u2028' || c == '\u2029' {
+			if start < i {
+				dst = append(dst, s[start:i]...)
+			}
+			dst = append(dst, '\\', 'u', '2', '0', '2', jsonHexDigits[c&0xF])
+			i += size
+			start = i
+			continue
+		}
+		i += size
+	}
+	if start < len(s) {
+		dst = append(dst, s[start:]...)
+	}
+	return append(dst, '"')
+}
+
+// writeJSONString writes s as a JSON string literal directly to bw,
+// matching encoding/json with SetEscapeHTML(false) without heap allocations.
+func writeJSONString(bw *bufio.Writer, s string) error {
+	if err := bw.WriteByte('"'); err != nil {
+		return err
+	}
+	start := 0
+	for i := 0; i < len(s); {
+		if b := s[i]; b < utf8.RuneSelf {
+			if b >= 0x20 && b != '\\' && b != '"' {
+				i++
+				continue
+			}
+			if start < i {
+				if _, err := bw.WriteString(s[start:i]); err != nil {
+					return err
+				}
+			}
+			var err error
+			switch b {
+			case '\\':
+				_, err = bw.WriteString(`\\`)
+			case '"':
+				_, err = bw.WriteString(`\"`)
+			case '\b':
+				_, err = bw.WriteString(`\b`)
+			case '\f':
+				_, err = bw.WriteString(`\f`)
+			case '\n':
+				_, err = bw.WriteString(`\n`)
+			case '\r':
+				_, err = bw.WriteString(`\r`)
+			case '\t':
+				_, err = bw.WriteString(`\t`)
+			default:
+				var esc [6]byte
+				esc[0] = '\\'
+				esc[1] = 'u'
+				esc[2] = '0'
+				esc[3] = '0'
+				esc[4] = jsonHexDigits[b>>4]
+				esc[5] = jsonHexDigits[b&0xF]
+				_, err = bw.Write(esc[:])
+			}
+			if err != nil {
+				return err
+			}
+			i++
+			start = i
+			continue
+		}
+		c, size := utf8.DecodeRuneInString(s[i:])
+		if c == utf8.RuneError && size == 1 {
+			if start < i {
+				if _, err := bw.WriteString(s[start:i]); err != nil {
+					return err
+				}
+			}
+			if _, err := bw.WriteString(`\ufffd`); err != nil {
+				return err
+			}
+			i += size
+			start = i
+			continue
+		}
+		if c == '\u2028' || c == '\u2029' {
+			if start < i {
+				if _, err := bw.WriteString(s[start:i]); err != nil {
+					return err
+				}
+			}
+			var esc [6]byte
+			esc[0] = '\\'
+			esc[1] = 'u'
+			esc[2] = '2'
+			esc[3] = '0'
+			esc[4] = '2'
+			esc[5] = jsonHexDigits[c&0xF]
+			if _, err := bw.Write(esc[:]); err != nil {
+				return err
+			}
+			i += size
+			start = i
+			continue
+		}
+		i += size
+	}
+	if start < len(s) {
+		if _, err := bw.WriteString(s[start:]); err != nil {
+			return err
+		}
+	}
+	return bw.WriteByte('"')
+}
+
+func writeJSONRow(bw *bufio.Writer, cols []jsonColumn, row []string, rowIndex int, hasRowIndex bool, objIndent, fieldIndent string, numBuf []byte) error {
+	if len(cols) == 0 || (len(cols) == 1 && cols[0].isRowIndex && !hasRowIndex) {
+		_, err := bw.WriteString("{}")
+		return err
+	}
+
+	if _, err := bw.WriteString("{\n"); err != nil {
+		return err
+	}
+
+	first := true
+	for i := range cols {
+		col := cols[i]
+		if col.isRowIndex && !hasRowIndex {
+			continue
+		}
+		if !first {
+			if _, err := bw.WriteString(",\n"); err != nil {
+				return err
+			}
+		}
+		first = false
+
+		if _, err := bw.WriteString(fieldIndent); err != nil {
+			return err
+		}
+		if _, err := bw.WriteString(col.encodedKey); err != nil {
+			return err
+		}
+		if col.isRowIndex {
+			if _, err := bw.Write(strconv.AppendInt(numBuf[:0], int64(rowIndex), 10)); err != nil {
+				return err
+			}
+		} else {
+			val := ""
+			if col.colIdx < len(row) {
+				val = row[col.colIdx]
+			}
+			if err := writeJSONString(bw, val); err != nil {
+				return err
+			}
+		}
+	}
+
+	if err := bw.WriteByte('\n'); err != nil {
+		return err
+	}
+	if _, err := bw.WriteString(objIndent); err != nil {
+		return err
+	}
+	return bw.WriteByte('}')
+}
+
+func writeJSONMetadataResponse(out io.Writer, cfg core.TableConfig, matched core.MatchedRows, offset int, includeRowIndex bool) error {
+	bw := bufio.NewWriterSize(out, jsonStreamBufferSize)
+	cols := buildJSONColumnPlan(cfg.Headers, includeRowIndex)
+	var numBuf [24]byte
+
+	if _, err := bw.WriteString("{\n  \"data\": "); err != nil {
+		return err
+	}
+	if len(matched) == 0 {
+		if _, err := bw.WriteString("[]"); err != nil {
+			return err
+		}
+	} else {
+		if _, err := bw.WriteString("[\n"); err != nil {
+			return err
+		}
+		for i, mr := range matched {
+			if i > 0 {
+				if _, err := bw.WriteString(",\n"); err != nil {
+					return err
+				}
+			}
+			if _, err := bw.WriteString("    "); err != nil {
+				return err
+			}
+			if err := writeJSONRow(bw, cols, mr.Row, mr.Index, includeRowIndex, "    ", "      ", numBuf[:0]); err != nil {
+				return err
+			}
+		}
+		if _, err := bw.WriteString("\n  ]"); err != nil {
+			return err
+		}
+	}
+
+	if _, err := bw.WriteString(",\n  \"meta\": {\n    \"etag\": "); err != nil {
+		return err
+	}
+	if err := writeJSONString(bw, cfg.ETag); err != nil {
+		return err
+	}
+
+	if _, err := bw.WriteString(",\n    \"indices_retrieved\": "); err != nil {
+		return err
+	}
+	if len(matched) == 0 {
+		if _, err := bw.WriteString("[]"); err != nil {
+			return err
+		}
+	} else {
+		if _, err := bw.WriteString("[\n"); err != nil {
+			return err
+		}
+		for i, mr := range matched {
+			if i > 0 {
+				if _, err := bw.WriteString(",\n"); err != nil {
+					return err
+				}
+			}
+			if _, err := bw.WriteString("      "); err != nil {
+				return err
+			}
+			if _, err := bw.Write(strconv.AppendInt(numBuf[:0], int64(mr.Index), 10)); err != nil {
+				return err
+			}
+		}
+		if _, err := bw.WriteString("\n    ]"); err != nil {
+			return err
+		}
+	}
+
+	if _, err := bw.WriteString(",\n    \"offset\": "); err != nil {
+		return err
+	}
+	if _, err := bw.Write(strconv.AppendInt(numBuf[:0], int64(offset), 10)); err != nil {
+		return err
+	}
+	if _, err := bw.WriteString(",\n    \"returned_rows\": "); err != nil {
+		return err
+	}
+	if _, err := bw.Write(strconv.AppendInt(numBuf[:0], int64(len(matched)), 10)); err != nil {
+		return err
+	}
+	if _, err := bw.WriteString(",\n    \"total_rows\": "); err != nil {
+		return err
+	}
+	if _, err := bw.Write(strconv.AppendInt(numBuf[:0], int64(cfg.RowCount), 10)); err != nil {
+		return err
+	}
+
+	if _, err := bw.WriteString("\n  },\n  \"schema\": {\n    \"columns\": "); err != nil {
+		return err
+	}
+	if cfg.Headers == nil {
+		if _, err := bw.WriteString("null"); err != nil {
+			return err
+		}
+	} else if len(cfg.Headers) == 0 {
+		if _, err := bw.WriteString("[]"); err != nil {
+			return err
+		}
+	} else {
+		if _, err := bw.WriteString("[\n"); err != nil {
+			return err
+		}
+		for i, h := range cfg.Headers {
+			if i > 0 {
+				if _, err := bw.WriteString(",\n"); err != nil {
+					return err
+				}
+			}
+			if _, err := bw.WriteString("      "); err != nil {
+				return err
+			}
+			if err := writeJSONString(bw, h); err != nil {
+				return err
+			}
+		}
+		if _, err := bw.WriteString("\n    ]"); err != nil {
+			return err
+		}
+	}
+
+	if _, err := bw.WriteString("\n  },\n  \"status\": \"success\"\n}\n"); err != nil {
+		return err
+	}
+	return bw.Flush()
+}
+
 // JSONRenderer formats and writes the table as a JSON array of objects.
 type JSONRenderer struct {
 	IncludeRowIndex bool
@@ -179,28 +610,42 @@ type JSONRenderer struct {
 }
 
 func (j JSONRenderer) Render(out io.Writer, headers []string, rows [][]string) error {
-	var list []map[string]any
+	bw := bufio.NewWriterSize(out, jsonStreamBufferSize)
+	if len(rows) == 0 {
+		if _, err := bw.WriteString("[]\n"); err != nil {
+			return err
+		}
+		return bw.Flush()
+	}
+
+	cols := buildJSONColumnPlan(headers, j.IncludeRowIndex)
+	var numBuf [24]byte
+
+	if _, err := bw.WriteString("[\n"); err != nil {
+		return err
+	}
 	for i, row := range rows {
-		obj := make(map[string]any)
-		if j.IncludeRowIndex && i < len(j.Matched) {
-			obj["__row_index__"] = j.Matched[i].Index
-		}
-		for colIdx, h := range headers {
-			val := ""
-			if colIdx < len(row) {
-				val = row[colIdx]
+		if i > 0 {
+			if _, err := bw.WriteString(",\n"); err != nil {
+				return err
 			}
-			obj[h] = val
 		}
-		list = append(list, obj)
+		if _, err := bw.WriteString("  "); err != nil {
+			return err
+		}
+		hasRowIndex := j.IncludeRowIndex && i < len(j.Matched)
+		rowIndex := 0
+		if hasRowIndex {
+			rowIndex = j.Matched[i].Index
+		}
+		if err := writeJSONRow(bw, cols, row, rowIndex, hasRowIndex, "  ", "    ", numBuf[:0]); err != nil {
+			return err
+		}
 	}
-	if list == nil {
-		list = []map[string]any{}
+	if _, err := bw.WriteString("\n]\n"); err != nil {
+		return err
 	}
-	encoder := json.NewEncoder(out)
-	encoder.SetEscapeHTML(false)
-	encoder.SetIndent("", "  ")
-	return encoder.Encode(list)
+	return bw.Flush()
 }
 
 // CSVRenderer formats and writes the table in CSV or TSV format.
@@ -823,40 +1268,7 @@ func NewListCmd() *cobra.Command {
 
 			if formatFlag == "json" {
 				if includeMetadataFlag {
-					dataSlice := make([]map[string]any, len(matched))
-					for i, mr := range matched {
-						obj := make(map[string]any)
-						if includeRowNumberFlag {
-							obj["__row_index__"] = mr.Index
-						}
-						for colIdx, h := range headers {
-							val := ""
-							if colIdx < len(mr.Row) {
-								val = mr.Row[colIdx]
-							}
-							obj[h] = val
-						}
-						dataSlice[i] = obj
-					}
-
-					metaResponse := map[string]any{
-						"status": "success",
-						"meta": map[string]any{
-							"etag":              cfg.ETag,
-							"total_rows":        cfg.RowCount,
-							"returned_rows":     len(matched),
-							"offset":            posOpts.Offset,
-							"indices_retrieved": matched.Indices(),
-						},
-						"schema": map[string]any{
-							"columns": headers,
-						},
-						"data": dataSlice,
-					}
-					encoder := json.NewEncoder(cmd.OutOrStdout())
-					encoder.SetEscapeHTML(false)
-					encoder.SetIndent("", "  ")
-					return encoder.Encode(metaResponse)
+					return writeJSONMetadataResponse(cmd.OutOrStdout(), cfg, matched, posOpts.Offset, includeRowNumberFlag)
 				}
 
 				renderer := JSONRenderer{

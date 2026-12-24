@@ -1413,22 +1413,7 @@ func CountWithOptions(ctx context.Context, filePath string, where []string, posO
 		return 0, err
 	}
 
-	// Optimize: if no filters and no positional constraints, fast-path row count without row parsing
-	if len(filters) == 0 && posOpts.IsZero() {
-		cfg, _, err := ParseFrontmatterAndContent(ctx, filePath, ContentModeNone)
-		if err != nil {
-			return 0, err
-		}
-		return cfg.RowCount, nil
-	}
-
-	// Stream with early termination pushdown
-	_, matches, err := ScanAndSelect(ctx, filePath, filters, posOpts)
-	if err != nil {
-		return 0, err
-	}
-
-	return len(matches), nil
+	return countTableRows(ctx, filePath, filters, posOpts)
 }
 
 // Count returns the number of matching rows in the table

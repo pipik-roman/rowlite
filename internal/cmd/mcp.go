@@ -509,9 +509,18 @@ func NewMcpServerWithManager(mgr *WorkspaceManager) *mcp.Server {
 			return nil, nil, err
 		}
 
-		count, err := core.CountWithOptions(ctx, filePath, args.Where, core.PositionalOptions{})
-		if err != nil {
-			return nil, nil, err
+		var count int
+		if len(args.Where) == 0 {
+			cfg, _, err := cache.GetOrParse(ctx, filePath, core.ContentModeNone)
+			if err != nil {
+				return nil, nil, err
+			}
+			count = cfg.RowCount
+		} else {
+			count, err = core.CountWithOptions(ctx, filePath, args.Where, core.PositionalOptions{})
+			if err != nil {
+				return nil, nil, err
+			}
 		}
 
 		return &mcp.CallToolResult{

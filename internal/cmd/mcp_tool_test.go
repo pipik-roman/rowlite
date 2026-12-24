@@ -392,3 +392,58 @@ func TestNewMcpServer_Instructions(t *testing.T) {
 	}
 }
 
+func TestMCPCount_CacheAndFilters(t *testing.T) {
+	ctx := context.Background()
+	session := connectTestMCPClient(t)
+
+	tmpDir := t.TempDir()
+	filePath := filepath.Join(tmpDir, "mcp_count.md")
+	initial := "| id | status |\n| --- | --- |\n| 1 | active |\n| 2 | pending |\n| 3 | active |\n"
+	if err := os.WriteFile(filePath, []byte(initial), 0644); err != nil {
+		t.Fatalf("WriteFile failed: %v", err)
+	}
+	fileJSON, err := json.Marshal(filePath)
+	if err != nil {
+		t.Fatalf("json.Marshal(filePath) failed: %v", err)
+	}
+
+	// 1. Cold unfiltered count populates TableConfigCache
+	res1, err := callMCPToolRaw(t, ctx, session, "rowlite_count", fmt.Sprintf(`{"file":%s}`, fileJSON))
+	if err != nil || res1.IsError {
+		t.Fatalf("unfiltered rowlite_count failed: err=%v text=%s", err, mcpResultText(res1))
+	}
+	if got := strings.TrimSpace(mcpResultText(res1)); got != "3" {
+		t.Fatalf("cold unfiltered count = %q, want 3", got)
+	}
+
+	// 2. Warm unfiltered count hits TableConfigCache and returns identical count
+	res2, err := callMCPToolRaw(t, ctx, session, "rowlite_count", fmt.Sprintf(`{"file":%s}`, fileJSON))
+	if err != nil || res2.IsError {
+		t.Fatalf("warm unfiltered rowlite_count failed: err=%v text=%s", err, mcpResultText(res2))
+	}
+	if got := strings.TrimSpace(mcpResultText(res2)); got != "3" {
+		t.Fatalf("warm unfiltered count = %q, want 3", got)
+	}
+
+	// 3. Filtered count returns matching subset
+	res3, err := callMCPToolRaw(t, ctx, session, "rowlite_count", fmt.Sprintf(`{"file":%s,"where":["status == active"]}`, fileJSON))
+	if err != nil || res3.IsError {
+		t.Fatalf("filtered rowlite_count failed: err=%v text=%s", err, mcpResultText(res3))
+	}
+	if got := strings.TrimSpace(mcpResultText(res3)); got != "2" {
+		t.Fatalf("filtered count = %q, want 2", got)
+	}
+
+	// 4. Mutation via rowlite_append invalidates cache and unfiltered count reflects new row
+	appendRes, err := callMCPToolRaw(t, ctx, session, "rowlite_append", fmt.Sprintf(`{"file":%s,"row":{"id":4,"status":"active"}}`, fileJSON))
+	if err != nil || appendRes.IsError {
+		t.Fatalf("rowlite_append failed: err=%v text=%s", err, mcpResultText(appendRes))
+	}
+	res4, err := callMCPToolRaw(t, ctx, session, "rowlite_count", fmt.Sprintf(`{"file":%s}`, fileJSON))
+	if err != nil || res4.IsError {
+		t.Fatalf("post-append rowlite_count failed: err=%v text=%s", err, mcpResultText(res4))
+	}
+	if got := strings.TrimSpace(mcpResultText(res4)); got != "4" {
+		t.Fatalf("post-append unfiltered count = %q, want 4", got)
+	}
+}

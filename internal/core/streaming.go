@@ -58,16 +58,24 @@ func StreamTransformTable(
 	if err != nil {
 		return 0, err
 	}
-	defer sourceFile.Close()
+	defer func() {
+		if sourceFile != nil {
+			_ = sourceFile.Close()
+		}
+	}()
 
-	tempPath := filePath + ".tmp"
-	tempFile, err := os.OpenFile(tempPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0644)
+	tempFile, tempPath, err := createAtomicTempFile(filePath, 0644)
 	if err != nil {
 		return 0, err
 	}
+	renamed := false
 	defer func() {
-		tempFile.Close()
-		_ = os.Remove(tempPath)
+		if tempFile != nil {
+			_ = tempFile.Close()
+		}
+		if !renamed {
+			_ = os.Remove(tempPath)
+		}
 	}()
 
 	writer := bufio.NewWriter(tempFile)
@@ -265,13 +273,20 @@ func StreamTransformTable(
 	}
 
 	// Close open file handles before atomic rename (critical on Windows)
-	tempFile.Close()
-	sourceFile.Close()
+	if err := tempFile.Close(); err != nil {
+		return 0, err
+	}
+	tempFile = nil
+	if err := sourceFile.Close(); err != nil {
+		return 0, err
+	}
+	sourceFile = nil
 
 	// Atomic swap
 	if err := os.Rename(tempPath, filePath); err != nil {
 		return 0, err
 	}
+	renamed = true
 
 	// Commit journal records
 	if cfg.JournalLog != "" {

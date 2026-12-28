@@ -536,7 +536,7 @@ func NewMcpServerWithManager(mgr *WorkspaceManager) *mcp.Server {
 		}
 
 		var sb strings.Builder
-		sb.WriteString(core.FormatGFMLine(headers))
+		_ = core.WriteGFMLine(&sb, headers)
 		sb.WriteByte('\n')
 		seps := make([]string, len(headers))
 		for i := range seps {
@@ -546,11 +546,11 @@ func NewMcpServerWithManager(mgr *WorkspaceManager) *mcp.Server {
 				seps[i] = "---"
 			}
 		}
-		sb.WriteString(core.FormatGFMLine(seps))
+		_ = core.WriteGFMLine(&sb, seps)
 		sb.WriteByte('\n')
 
 		for _, mr := range matched {
-			sb.WriteString(core.FormatGFMLine(mr.Row))
+			_ = core.WriteGFMLine(&sb, mr.Row)
 			sb.WriteByte('\n')
 		}
 

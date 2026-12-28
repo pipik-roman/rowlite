@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -730,22 +731,369 @@ func TestTableConfigCache_ConcurrentLastSeenETag(t *testing.T) {
 		t.Fatalf("WriteFile failed: %v", err)
 	}
 
+	sessions := make([]*mcp.ServerSession, 16)
+	for i := range sessions {
+		sessions[i] = &mcp.ServerSession{}
+	}
+
 	var wg sync.WaitGroup
-	for i := 0; i < 16; i++ {
+	for i := 0; i < len(sessions); i++ {
 		wg.Add(1)
 		go func(id int) {
 			defer wg.Done()
+			sess := sessions[id]
 			etag := fmt.Sprintf("etag%012d", id)
 			for j := 0; j < 50; j++ {
-				cache.SetLastSeenETag(filePath, etag)
-				_ = cache.GetLastSeenETag(filePath)
-				cache.RefreshLastSeenETag(filePath)
+				cache.SetLastSeenETag(sess, filePath, etag)
+				_ = cache.GetLastSeenETag(sess, filePath)
+				cache.RefreshLastSeenETag(sess, filePath)
 			}
 		}(i)
 	}
 	wg.Wait()
 
-	if got := cache.GetLastSeenETag(filePath); got == "" {
-		t.Fatalf("expected non-empty lastSeenETag after concurrent updates")
+	for i, sess := range sessions {
+		if got := cache.GetLastSeenETag(sess, filePath); got == "" {
+			t.Fatalf("session %d: expected non-empty lastSeenETag after concurrent updates", i)
+		}
+	}
+}
+
+func connectClientToServer(t *testing.T, server *mcp.Server, clientName string) (*mcp.ServerSession, *mcp.ClientSession) {
+	t.Helper()
+	ctx := context.Background()
+
+	client := mcp.NewClient(&mcp.Implementation{
+		Name:    clientName,
+		Version: "1.0.0",
+	}, nil)
+
+	t1, t2 := mcp.NewInMemoryTransports()
+	serverSession, err := server.Connect(ctx, t1, nil)
+	if err != nil {
+		t.Fatalf("server.Connect(%s) failed: %v", clientName, err)
+	}
+	t.Cleanup(func() { _ = serverSession.Close() })
+
+	clientSession, err := client.Connect(ctx, t2, nil)
+	if err != nil {
+		t.Fatalf("client.Connect(%s) failed: %v", clientName, err)
+	}
+	t.Cleanup(func() { _ = clientSession.Close() })
+
+	return serverSession, clientSession
+}
+
+func TestMCPSessionETag_MultiSessionIsolation(t *testing.T) {
+	ctx := context.Background()
+	server := NewMcpServer()
+
+	_, sessionA := connectClientToServer(t, server, "agent-a")
+	_, sessionB := connectClientToServer(t, server, "agent-b")
+
+	tmpDir := t.TempDir()
+	filePath := filepath.Join(tmpDir, "shared.md")
+	initial := "| id | name |\n| --- | --- |\n| 1 | Alice |\n"
+	if err := os.WriteFile(filePath, []byte(initial), 0644); err != nil {
+		t.Fatalf("WriteFile failed: %v", err)
+	}
+	initialETag, err := core.ComputeFileETag(filePath)
+	if err != nil {
+		t.Fatalf("ComputeFileETag failed: %v", err)
+	}
+	fileJSON, _ := json.Marshal(filePath)
+
+	// 1. Both Session A and Session B read the table.
+	if res, err := callMCPToolRaw(t, ctx, sessionA, "rowlite_list", fmt.Sprintf(`{"file":%s}`, fileJSON)); err != nil || res.IsError {
+		t.Fatalf("session A rowlite_list failed: err=%v text=%s", err, mcpResultText(res))
+	}
+	if res, err := callMCPToolRaw(t, ctx, sessionB, "rowlite_list", fmt.Sprintf(`{"file":%s}`, fileJSON)); err != nil || res.IsError {
+		t.Fatalf("session B rowlite_list failed: err=%v text=%s", err, mcpResultText(res))
+	}
+
+	// 2. Session B writes a row; only Session B's ETag advances.
+	if res, err := callMCPToolRaw(t, ctx, sessionB, "rowlite_append", fmt.Sprintf(`{"file":%s,"row":{"id":2,"name":"Bob"}}`, fileJSON)); err != nil || res.IsError {
+		t.Fatalf("session B rowlite_append failed: err=%v text=%s", err, mcpResultText(res))
+	}
+	afterSessionB, err := os.ReadFile(filePath)
+	if err != nil {
+		t.Fatalf("ReadFile failed: %v", err)
+	}
+	sessionBETag, err := core.ComputeFileETag(filePath)
+	if err != nil {
+		t.Fatalf("ComputeFileETag failed: %v", err)
+	}
+
+	// 3. Session A attempts a write without re-reading -> must get PRECONDITION_FAILED.
+	resA, err := callMCPToolRaw(t, ctx, sessionA, "rowlite_update", fmt.Sprintf(`{"file":%s,"where":["id == 1"],"set":{"name":"Alicia"}}`, fileJSON))
+	assertPreconditionFailed(t, resA, err, initialETag, sessionBETag)
+
+	// Session B's edit must be preserved untouched.
+	afterConflict, err := os.ReadFile(filePath)
+	if err != nil {
+		t.Fatalf("ReadFile failed: %v", err)
+	}
+	if string(afterConflict) != string(afterSessionB) {
+		t.Fatalf("session B edit was not preserved:\ngot:\n%s\nwant:\n%s", string(afterConflict), string(afterSessionB))
+	}
+
+	// 4. Session B can still chain another write without re-reading.
+	if res, err := callMCPToolRaw(t, ctx, sessionB, "rowlite_append", fmt.Sprintf(`{"file":%s,"row":{"id":3,"name":"Carol"}}`, fileJSON)); err != nil || res.IsError {
+		t.Fatalf("session B chained rowlite_append failed: err=%v text=%s", err, mcpResultText(res))
+	}
+}
+
+func TestTableConfigCache_SessionCleanupAndBoundedEviction(t *testing.T) {
+	ctx := context.Background()
+	server := NewMcpServer()
+	cache := NewTableConfigCache()
+
+	serverSess, clientSess := connectClientToServer(t, server, "ephemeral-agent")
+	filePath := filepath.Join(t.TempDir(), "cleanup.md")
+	cache.SetLastSeenETag(serverSess, filePath, "0123456789abcdef")
+	if got := cache.GetLastSeenETag(serverSess, filePath); got != "0123456789abcdef" {
+		t.Fatalf("GetLastSeenETag = %q, want 0123456789abcdef", got)
+	}
+
+	_ = clientSess.Close()
+	_ = serverSess.Close()
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if cache.GetLastSeenETag(serverSess, filePath) == "" {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if got := cache.GetLastSeenETag(serverSess, filePath); got != "" {
+		t.Fatalf("expected session ETag to be cleaned up on close, still got %q", got)
+	}
+
+	// Bounded eviction test
+	bounded := NewTableConfigCache()
+	bounded.maxSessions = 2
+	s1 := &mcp.ServerSession{}
+	s2 := &mcp.ServerSession{}
+	s3 := &mcp.ServerSession{}
+
+	bounded.SetLastSeenETag(s1, filePath, "etag1")
+	bounded.SetLastSeenETag(s2, filePath, "etag2")
+	bounded.SetLastSeenETag(s3, filePath, "etag3")
+
+	if got := bounded.GetLastSeenETag(s1, filePath); got != "" {
+		t.Fatalf("expected oldest session s1 to be evicted, got %q", got)
+	}
+	if got := bounded.GetLastSeenETag(s2, filePath); got != "etag2" {
+		t.Fatalf("expected s2 to remain, got %q", got)
+	}
+	if got := bounded.GetLastSeenETag(s3, filePath); got != "etag3" {
+		t.Fatalf("expected s3 to remain, got %q", got)
+	}
+	_ = ctx
+}
+
+func TestMCPSessionETag_RowliteInitOCC(t *testing.T) {
+	ctx := context.Background()
+	session := connectTestMCPClient(t)
+
+	tmpDir := t.TempDir()
+	filePath := filepath.Join(tmpDir, "init_table.md")
+	fileJSON, _ := json.Marshal(filePath)
+
+	// 1. Creating a brand-new file with rowlite_init succeeds without a prior read.
+	resCreate, err := callMCPToolRaw(t, ctx, session, "rowlite_init", fmt.Sprintf(`{"file":%s,"columns":["id","name"]}`, fileJSON))
+	if err != nil || resCreate.IsError {
+		t.Fatalf("rowlite_init new file failed: err=%v text=%s", err, mcpResultText(resCreate))
+	}
+	afterCreateETag, err := core.ComputeFileETag(filePath)
+	if err != nil {
+		t.Fatalf("ComputeFileETag failed: %v", err)
+	}
+
+	// 2. External frontmatter modification outside the session.
+	if err := core.InitTable(ctx, filePath, []string{"id", "name"}, core.TableConfig{Unique: []string{"id"}}); err != nil {
+		t.Fatalf("external InitTable failed: %v", err)
+	}
+	externalContent, err := os.ReadFile(filePath)
+	if err != nil {
+		t.Fatalf("ReadFile failed: %v", err)
+	}
+	externalETag, err := core.ComputeFileETag(filePath)
+	if err != nil {
+		t.Fatalf("ComputeFileETag failed: %v", err)
+	}
+
+	// 3. Re-initializing via rowlite_init must return PRECONDITION_FAILED and preserve external frontmatter.
+	resConflict, err := callMCPToolRaw(t, ctx, session, "rowlite_init", fmt.Sprintf(`{"file":%s,"required":["name"]}`, fileJSON))
+	assertPreconditionFailed(t, resConflict, err, afterCreateETag, externalETag)
+
+	afterConflict, err := os.ReadFile(filePath)
+	if err != nil {
+		t.Fatalf("ReadFile failed: %v", err)
+	}
+	if string(afterConflict) != string(externalContent) {
+		t.Fatalf("external frontmatter was overwritten despite PRECONDITION_FAILED:\ngot:\n%s\nwant:\n%s", string(afterConflict), string(externalContent))
+	}
+
+	// 4. Re-read structure and retry rowlite_init -> must succeed.
+	if res, err := callMCPToolRaw(t, ctx, session, "rowlite_get_structure", fmt.Sprintf(`{"file":%s}`, fileJSON)); err != nil || res.IsError {
+		t.Fatalf("rowlite_get_structure failed: err=%v text=%s", err, mcpResultText(res))
+	}
+	if res, err := callMCPToolRaw(t, ctx, session, "rowlite_init", fmt.Sprintf(`{"file":%s,"unique":["id"],"required":["name"]}`, fileJSON)); err != nil || res.IsError {
+		t.Fatalf("retried rowlite_init failed: err=%v text=%s", err, mcpResultText(res))
+	}
+}
+
+func TestMCPSessionETag_RowliteCountRecordsETag(t *testing.T) {
+	tests := []struct {
+		name      string
+		countArgs func(fileJSON []byte) string
+	}{
+		{
+			name: "unfiltered",
+			countArgs: func(fileJSON []byte) string {
+				return fmt.Sprintf(`{"file":%s}`, fileJSON)
+			},
+		},
+		{
+			name: "filtered",
+			countArgs: func(fileJSON []byte) string {
+				return fmt.Sprintf(`{"file":%s,"where":["status == active"]}`, fileJSON)
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := context.Background()
+			session := connectTestMCPClient(t)
+
+			tmpDir := t.TempDir()
+			filePath := filepath.Join(tmpDir, "count_etag.md")
+			initial := "| id | status |\n| --- | --- |\n| 1 | active |\n| 2 | closed |\n"
+			if err := os.WriteFile(filePath, []byte(initial), 0644); err != nil {
+				t.Fatalf("WriteFile failed: %v", err)
+			}
+			initialETag, err := core.ComputeFileETag(filePath)
+			if err != nil {
+				t.Fatalf("ComputeFileETag failed: %v", err)
+			}
+			fileJSON, _ := json.Marshal(filePath)
+
+			// 1. Count records the session's observed ETag.
+			resCount, err := callMCPToolRaw(t, ctx, session, "rowlite_count", tt.countArgs(fileJSON))
+			if err != nil || resCount.IsError {
+				t.Fatalf("rowlite_count failed: err=%v text=%s", err, mcpResultText(resCount))
+			}
+
+			// 2. External modification.
+			external := "| id | status |\n| --- | --- |\n| 1 | active |\n| 2 | closed |\n| 3 | active |\n"
+			if err := os.WriteFile(filePath, []byte(external), 0644); err != nil {
+				t.Fatalf("WriteFile failed: %v", err)
+			}
+			externalETag, err := core.ComputeFileETag(filePath)
+			if err != nil {
+				t.Fatalf("ComputeFileETag failed: %v", err)
+			}
+
+			// 3. Subsequent append must fail with PRECONDITION_FAILED.
+			resAppend, err := callMCPToolRaw(t, ctx, session, "rowlite_append", fmt.Sprintf(`{"file":%s,"row":{"id":4,"status":"active"}}`, fileJSON))
+			assertPreconditionFailed(t, resAppend, err, initialETag, externalETag)
+		})
+	}
+}
+
+func TestMCPSessionETag_SameMtimeSameSizeEditRefreshesCache(t *testing.T) {
+	ctx := context.Background()
+	session := connectTestMCPClient(t)
+
+	tmpDir := t.TempDir()
+	filePath := filepath.Join(tmpDir, "same_mtime.md")
+	initial := "| id | name |\n| --- | --- |\n| 1 | Alice |\n"
+	if err := os.WriteFile(filePath, []byte(initial), 0644); err != nil {
+		t.Fatalf("WriteFile failed: %v", err)
+	}
+	stat1, err := os.Stat(filePath)
+	if err != nil {
+		t.Fatalf("Stat failed: %v", err)
+	}
+	initialETag, err := core.ComputeFileETag(filePath)
+	if err != nil {
+		t.Fatalf("ComputeFileETag failed: %v", err)
+	}
+	fileJSON, _ := json.Marshal(filePath)
+
+	// 1. Prime cache via rowlite_get_structure.
+	res1, err := callMCPToolRaw(t, ctx, session, "rowlite_get_structure", fmt.Sprintf(`{"file":%s}`, fileJSON))
+	if err != nil || res1.IsError {
+		t.Fatalf("initial rowlite_get_structure failed: err=%v text=%s", err, mcpResultText(res1))
+	}
+	if !strings.Contains(mcpResultText(res1), "ETag: "+initialETag) {
+		t.Fatalf("expected initial ETag %s in structure output, got:\n%s", initialETag, mcpResultText(res1))
+	}
+
+	// 2. External edit with identical byte length and identical mtime.
+	modified := "| id | name |\n| --- | --- |\n| 1 | Bobby |\n"
+	if len(modified) != len(initial) {
+		t.Fatalf("test setup error: len(modified)=%d != len(initial)=%d", len(modified), len(initial))
+	}
+	if err := os.WriteFile(filePath, []byte(modified), 0644); err != nil {
+		t.Fatalf("WriteFile failed: %v", err)
+	}
+	if err := os.Chtimes(filePath, stat1.ModTime(), stat1.ModTime()); err != nil {
+		t.Fatalf("Chtimes failed: %v", err)
+	}
+	modifiedETag, err := core.ComputeFileETag(filePath)
+	if err != nil {
+		t.Fatalf("ComputeFileETag failed: %v", err)
+	}
+	if modifiedETag == initialETag {
+		t.Fatalf("expected different ETag after edit")
+	}
+
+	// 3. rowlite_get_structure must return the new ETag, not the stale cached one.
+	res2, err := callMCPToolRaw(t, ctx, session, "rowlite_get_structure", fmt.Sprintf(`{"file":%s}`, fileJSON))
+	if err != nil || res2.IsError {
+		t.Fatalf("second rowlite_get_structure failed: err=%v text=%s", err, mcpResultText(res2))
+	}
+	if !strings.Contains(mcpResultText(res2), "ETag: "+modifiedETag) {
+		t.Fatalf("expected refreshed ETag %s in structure output, got:\n%s", modifiedETag, mcpResultText(res2))
+	}
+}
+
+func TestPreconditionFailedResult_CompactJSON(t *testing.T) {
+	expectedETag := "0123456789abcdef"
+	currentETag := "fedcba9876543210"
+	res, ok := preconditionFailedResult(&core.PreconditionFailedError{
+		ExpectedETag: expectedETag,
+		CurrentETag:  currentETag,
+	})
+	if !ok || res == nil || !res.IsError {
+		t.Fatalf("expected IsError=true result, got ok=%v res=%+v", ok, res)
+	}
+
+	text := mcpResultText(res)
+	if strings.Contains(text, "\n") {
+		t.Fatalf("expected single-line compact JSON, got:\n%s", text)
+	}
+	if len(text) > 210 {
+		t.Fatalf("expected payload <= 210 bytes, got %d bytes: %s", len(text), text)
+	}
+	if count := strings.Count(text, expectedETag); count != 1 {
+		t.Fatalf("expected expected_etag to appear once, got %d times in: %s", count, text)
+	}
+	if count := strings.Count(text, currentETag); count != 1 {
+		t.Fatalf("expected current_etag to appear once, got %d times in: %s", count, text)
+	}
+
+	var payload preconditionErrorPayload
+	if err := json.Unmarshal([]byte(text), &payload); err != nil {
+		t.Fatalf("invalid JSON: %v (%s)", err, text)
+	}
+	if payload.Status != "error" || payload.ErrorCode != "PRECONDITION_FAILED" {
+		t.Fatalf("unexpected status/error_code: %+v", payload)
+	}
+	if payload.ExpectedETag != expectedETag || payload.CurrentETag != currentETag {
+		t.Fatalf("unexpected ETags: %+v", payload)
 	}
 }

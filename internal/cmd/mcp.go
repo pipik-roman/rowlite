@@ -188,18 +188,25 @@ type cachedTableConfig struct {
 	size    int64
 }
 
+const defaultMaxTrackedSessions = 1024
+
 // TableConfigCache provides thread-safe in-memory caching of TableConfig by (filePath, modTime)
 // and session-scoped tracking of the last observed file ETag per normalized file path.
 type TableConfigCache struct {
-	mu           sync.RWMutex
-	items        map[string]cachedTableConfig
-	lastSeenETag map[string]string
+	mu            sync.RWMutex
+	items         map[string]cachedTableConfig
+	lastSeenETag  map[*mcp.ServerSession]map[string]string
+	sessionAccess map[*mcp.ServerSession]uint64
+	accessSeq     uint64
+	maxSessions   int
 }
 
 func NewTableConfigCache() *TableConfigCache {
 	return &TableConfigCache{
-		items:        make(map[string]cachedTableConfig),
-		lastSeenETag: make(map[string]string),
+		items:         make(map[string]cachedTableConfig),
+		lastSeenETag:  make(map[*mcp.ServerSession]map[string]string),
+		sessionAccess: make(map[*mcp.ServerSession]uint64),
+		maxSessions:   defaultMaxTrackedSessions,
 	}
 }
 
@@ -208,6 +215,13 @@ func normalizeFilePath(filePath string) string {
 		return abs
 	}
 	return filepath.Clean(filePath)
+}
+
+func sessionFromRequest(req *mcp.CallToolRequest) *mcp.ServerSession {
+	if req == nil {
+		return nil
+	}
+	return req.Session
 }
 
 func (c *TableConfigCache) GetOrParse(ctx context.Context, filePath string, mode core.ContentMode) (core.TableConfig, [][]string, error) {
@@ -225,7 +239,13 @@ func (c *TableConfigCache) GetOrParse(ctx context.Context, filePath string, mode
 
 	if ok && cached.modTime.Equal(modTime) && cached.size == size {
 		if mode == core.ContentModeNone {
-			return cached.cfg, nil, nil
+			liveETag, err := core.ComputeFileETag(filePath)
+			if err != nil {
+				return core.TableConfig{}, nil, err
+			}
+			if liveETag != "" && liveETag == cached.cfg.ETag {
+				return cached.cfg, nil, nil
+			}
 		}
 	}
 
@@ -252,30 +272,72 @@ func (c *TableConfigCache) Invalidate(filePath string) {
 	c.mu.Unlock()
 }
 
-func (c *TableConfigCache) GetLastSeenETag(filePath string) string {
+func (c *TableConfigCache) GetLastSeenETag(session *mcp.ServerSession, filePath string) string {
 	key := normalizeFilePath(filePath)
 	c.mu.RLock()
-	etag := c.lastSeenETag[key]
+	files := c.lastSeenETag[session]
+	etag := files[key]
 	c.mu.RUnlock()
 	return etag
 }
 
-func (c *TableConfigCache) SetLastSeenETag(filePath, etag string) {
+func (c *TableConfigCache) SetLastSeenETag(session *mcp.ServerSession, filePath, etag string) {
 	if etag == "" {
 		return
 	}
 	key := normalizeFilePath(filePath)
+	watchSession := false
+
 	c.mu.Lock()
-	c.lastSeenETag[key] = etag
+	files, exists := c.lastSeenETag[session]
+	if !exists {
+		if c.maxSessions > 0 && len(c.lastSeenETag) >= c.maxSessions {
+			var oldestSession *mcp.ServerSession
+			var oldestSeq uint64
+			first := true
+			for s, seq := range c.sessionAccess {
+				if first || seq < oldestSeq {
+					oldestSession = s
+					oldestSeq = seq
+					first = false
+				}
+			}
+			if !first {
+				delete(c.lastSeenETag, oldestSession)
+				delete(c.sessionAccess, oldestSession)
+			}
+		}
+		files = make(map[string]string)
+		c.lastSeenETag[session] = files
+		watchSession = session != nil
+	}
+	files[key] = etag
+	c.accessSeq++
+	c.sessionAccess[session] = c.accessSeq
+	c.mu.Unlock()
+
+	if watchSession {
+		go func(s *mcp.ServerSession) {
+			defer func() { _ = recover() }()
+			_ = s.Wait()
+			c.ClearSessionETags(s)
+		}(session)
+	}
+}
+
+func (c *TableConfigCache) ClearSessionETags(session *mcp.ServerSession) {
+	c.mu.Lock()
+	delete(c.lastSeenETag, session)
+	delete(c.sessionAccess, session)
 	c.mu.Unlock()
 }
 
-func (c *TableConfigCache) RefreshLastSeenETag(filePath string) {
+func (c *TableConfigCache) RefreshLastSeenETag(session *mcp.ServerSession, filePath string) {
 	etag, err := core.ComputeFileETag(filePath)
 	if err != nil || etag == "" {
 		return
 	}
-	c.SetLastSeenETag(filePath, etag)
+	c.SetLastSeenETag(session, filePath, etag)
 }
 
 func preconditionFailedResult(err error) (*mcp.CallToolResult, bool) {
@@ -286,11 +348,11 @@ func preconditionFailedResult(err error) (*mcp.CallToolResult, bool) {
 	errPayload := map[string]any{
 		"status":        "error",
 		"error_code":    "PRECONDITION_FAILED",
-		"message":       fmt.Sprintf("Table content has changed since the last observed ETag ('%s'). Current ETag is '%s'. Re-read the table with rowlite_list or rowlite_get_structure and retry.", precondErr.ExpectedETag, precondErr.CurrentETag),
+		"message":       "Stale ETag; call rowlite_list or rowlite_get_structure and retry.",
 		"expected_etag": precondErr.ExpectedETag,
 		"current_etag":  precondErr.CurrentETag,
 	}
-	errBytes, _ := json.MarshalIndent(errPayload, "", "  ")
+	errBytes, _ := json.Marshal(errPayload)
 	return &mcp.CallToolResult{
 		IsError: true,
 		Content: []mcp.Content{
@@ -486,11 +548,17 @@ func NewMcpServerWithManager(mgr *WorkspaceManager) *mcp.Server {
 			}
 		}
 
-		if err := core.InitTable(ctx, filePath, columns, cfg); err != nil {
+		session := sessionFromRequest(req)
+		expectedETag := cache.GetLastSeenETag(session, filePath)
+		if err := core.InitTableWithOptions(ctx, filePath, columns, cfg, expectedETag); err != nil {
+			if res, ok := preconditionFailedResult(err); ok {
+				cache.Invalidate(filePath)
+				return res, nil, nil
+			}
 			return nil, nil, err
 		}
 		cache.Invalidate(filePath)
-		cache.RefreshLastSeenETag(filePath)
+		cache.RefreshLastSeenETag(session, filePath)
 		return &mcp.CallToolResult{
 			Content: []mcp.Content{
 				&mcp.TextContent{Text: fmt.Sprintf("Table successfully initialized in %s", args.File)},
@@ -527,7 +595,7 @@ func NewMcpServerWithManager(mgr *WorkspaceManager) *mcp.Server {
 		if err != nil {
 			return nil, nil, err
 		}
-		cache.SetLastSeenETag(filePath, cfgParsed.ETag)
+		cache.SetLastSeenETag(sessionFromRequest(req), filePath, cfgParsed.ETag)
 		headers := cfgParsed.Headers
 
 		matched, err := core.SelectRowsStream(headers, rows, filters, posOpts)
@@ -574,18 +642,21 @@ func NewMcpServerWithManager(mgr *WorkspaceManager) *mcp.Server {
 			return nil, nil, err
 		}
 
+		session := sessionFromRequest(req)
 		var count int
 		if len(args.Where) == 0 {
 			cfg, _, err := cache.GetOrParse(ctx, filePath, core.ContentModeNone)
 			if err != nil {
 				return nil, nil, err
 			}
+			cache.SetLastSeenETag(session, filePath, cfg.ETag)
 			count = cfg.RowCount
 		} else {
 			count, err = core.CountWithOptions(ctx, filePath, args.Where, core.PositionalOptions{})
 			if err != nil {
 				return nil, nil, err
 			}
+			cache.RefreshLastSeenETag(session, filePath)
 		}
 
 		return &mcp.CallToolResult{
@@ -612,7 +683,8 @@ func NewMcpServerWithManager(mgr *WorkspaceManager) *mcp.Server {
 		if err != nil {
 			return nil, nil, err
 		}
-		expectedETag := cache.GetLastSeenETag(filePath)
+		session := sessionFromRequest(req)
+		expectedETag := cache.GetLastSeenETag(session, filePath)
 		if err := core.AppendRowWithOptions(ctx, filePath, coercedRow, expectedETag); err != nil {
 			if res, ok := preconditionFailedResult(err); ok {
 				cache.Invalidate(filePath)
@@ -621,7 +693,7 @@ func NewMcpServerWithManager(mgr *WorkspaceManager) *mcp.Server {
 			return nil, nil, err
 		}
 		cache.Invalidate(filePath)
-		cache.RefreshLastSeenETag(filePath)
+		cache.RefreshLastSeenETag(session, filePath)
 		return &mcp.CallToolResult{
 			Content: []mcp.Content{
 				&mcp.TextContent{Text: "Row successfully appended"},
@@ -653,7 +725,8 @@ func NewMcpServerWithManager(mgr *WorkspaceManager) *mcp.Server {
 			return nil, nil, err
 		}
 
-		expectedETag := cache.GetLastSeenETag(filePath)
+		session := sessionFromRequest(req)
+		expectedETag := cache.GetLastSeenETag(session, filePath)
 		count, err := core.UpdateWithOptions(ctx, filePath, args.Where, posOpts, coercedSet, expectedETag, false, false)
 		if err != nil {
 			if res, ok := preconditionFailedResult(err); ok {
@@ -664,7 +737,7 @@ func NewMcpServerWithManager(mgr *WorkspaceManager) *mcp.Server {
 		}
 
 		cache.Invalidate(filePath)
-		cache.RefreshLastSeenETag(filePath)
+		cache.RefreshLastSeenETag(session, filePath)
 
 		return &mcp.CallToolResult{
 			Content: []mcp.Content{
@@ -691,7 +764,8 @@ func NewMcpServerWithManager(mgr *WorkspaceManager) *mcp.Server {
 			Index: parseIndexArg(args.Index),
 		}
 
-		expectedETag := cache.GetLastSeenETag(filePath)
+		session := sessionFromRequest(req)
+		expectedETag := cache.GetLastSeenETag(session, filePath)
 		count, err := core.DeleteWithOptions(ctx, filePath, args.Where, posOpts, expectedETag, false, false)
 		if err != nil {
 			if res, ok := preconditionFailedResult(err); ok {
@@ -702,7 +776,7 @@ func NewMcpServerWithManager(mgr *WorkspaceManager) *mcp.Server {
 		}
 
 		cache.Invalidate(filePath)
-		cache.RefreshLastSeenETag(filePath)
+		cache.RefreshLastSeenETag(session, filePath)
 
 		return &mcp.CallToolResult{
 			Content: []mcp.Content{
@@ -724,24 +798,17 @@ func NewMcpServerWithManager(mgr *WorkspaceManager) *mcp.Server {
 			return nil, nil, err
 		}
 
-		if expectedETag := cache.GetLastSeenETag(filePath); expectedETag != "" {
-			currentETag, err := core.ComputeFileETag(filePath)
-			if err != nil {
-				return nil, nil, err
+		session := sessionFromRequest(req)
+		expectedETag := cache.GetLastSeenETag(session, filePath)
+		if err := core.SortTableActionWithOptions(ctx, filePath, args.By, false, expectedETag); err != nil {
+			if res, ok := preconditionFailedResult(err); ok {
+				cache.Invalidate(filePath)
+				return res, nil, nil
 			}
-			if err := core.VerifyETag(expectedETag, currentETag); err != nil {
-				if res, ok := preconditionFailedResult(err); ok {
-					cache.Invalidate(filePath)
-					return res, nil, nil
-				}
-				return nil, nil, err
-			}
-		}
-		if err := core.SortTableAction(ctx, filePath, args.By, false); err != nil {
 			return nil, nil, err
 		}
 		cache.Invalidate(filePath)
-		cache.RefreshLastSeenETag(filePath)
+		cache.RefreshLastSeenETag(session, filePath)
 		return &mcp.CallToolResult{
 			Content: []mcp.Content{
 				&mcp.TextContent{Text: "Table successfully sorted"},
@@ -765,7 +832,7 @@ func NewMcpServerWithManager(mgr *WorkspaceManager) *mcp.Server {
 		if err != nil {
 			return nil, nil, err
 		}
-		cache.SetLastSeenETag(filePath, cfg.ETag)
+		cache.SetLastSeenETag(sessionFromRequest(req), filePath, cfg.ETag)
 
 		var sb strings.Builder
 		if cfg.ETag != "" {

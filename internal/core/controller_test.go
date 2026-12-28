@@ -2,6 +2,7 @@ package core_test
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -1241,6 +1242,121 @@ func TestCompiledFilters_SelectRowsAndStream(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestInitTableWithOptions_OCC(t *testing.T) {
+	ctx := context.Background()
+	tmpDir := t.TempDir()
+	filePath := filepath.Join(tmpDir, "init_occ.md")
+
+	// Creating a brand-new file with empty ifMatch succeeds.
+	if err := core.InitTableWithOptions(ctx, filePath, []string{"id", "name"}, core.TableConfig{}, ""); err != nil {
+		t.Fatalf("InitTableWithOptions new file failed: %v", err)
+	}
+	if err := core.AppendRow(ctx, filePath, map[string]string{"id": "1", "name": "Alice"}); err != nil {
+		t.Fatalf("AppendRow failed: %v", err)
+	}
+	initialETag, err := core.ComputeFileETag(filePath)
+	if err != nil {
+		t.Fatalf("ComputeFileETag failed: %v", err)
+	}
+
+	// External frontmatter update changes file ETag.
+	if err := core.InitTable(ctx, filePath, []string{"id", "name"}, core.TableConfig{Unique: []string{"id"}}); err != nil {
+		t.Fatalf("external InitTable failed: %v", err)
+	}
+	afterExternal, err := os.ReadFile(filePath)
+	if err != nil {
+		t.Fatalf("ReadFile failed: %v", err)
+	}
+	externalETag, err := core.ComputeFileETag(filePath)
+	if err != nil {
+		t.Fatalf("ComputeFileETag failed: %v", err)
+	}
+
+	// Stale ifMatch must fail with PreconditionFailedError and leave file untouched.
+	err = core.InitTableWithOptions(ctx, filePath, []string{"id", "name"}, core.TableConfig{Required: []string{"name"}}, initialETag)
+	var precondErr *core.PreconditionFailedError
+	if !errors.As(err, &precondErr) {
+		t.Fatalf("expected PreconditionFailedError, got: %v", err)
+	}
+	if precondErr.ExpectedETag != initialETag || precondErr.CurrentETag != externalETag {
+		t.Fatalf("PreconditionFailedError = (%q, %q), want (%q, %q)", precondErr.ExpectedETag, precondErr.CurrentETag, initialETag, externalETag)
+	}
+	afterRejected, err := os.ReadFile(filePath)
+	if err != nil {
+		t.Fatalf("ReadFile failed: %v", err)
+	}
+	if string(afterRejected) != string(afterExternal) {
+		t.Fatalf("file mutated despite PreconditionFailedError:\ngot:\n%s\nwant:\n%s", string(afterRejected), string(afterExternal))
+	}
+
+	// Matching ifMatch succeeds.
+	if err := core.InitTableWithOptions(ctx, filePath, []string{"id", "name"}, core.TableConfig{Required: []string{"name"}}, externalETag); err != nil {
+		t.Fatalf("InitTableWithOptions with matching ETag failed: %v", err)
+	}
+	cfgParsed, _, err := core.ParseFrontmatterAndContent(ctx, filePath, core.ContentModeNone)
+	if err != nil {
+		t.Fatalf("ParseFrontmatterAndContent failed: %v", err)
+	}
+	if !reflect.DeepEqual(cfgParsed.Required, []string{"name"}) {
+		t.Fatalf("expected Required=[name], got %v", cfgParsed.Required)
+	}
+}
+
+func TestSortTableActionWithOptions_OCC(t *testing.T) {
+	ctx := context.Background()
+	tmpDir := t.TempDir()
+	filePath := filepath.Join(tmpDir, "sort_occ.md")
+
+	initial := "| id | name |\n| --- | --- |\n| 2 | Bob |\n| 1 | Alice |\n"
+	if err := os.WriteFile(filePath, []byte(initial), 0644); err != nil {
+		t.Fatalf("WriteFile failed: %v", err)
+	}
+	initialETag, err := core.ComputeFileETag(filePath)
+	if err != nil {
+		t.Fatalf("ComputeFileETag failed: %v", err)
+	}
+
+	// External edit changes content.
+	external := "| id | name |\n| --- | --- |\n| 2 | Bob |\n| 1 | Alice |\n| 3 | Carol |\n"
+	if err := os.WriteFile(filePath, []byte(external), 0644); err != nil {
+		t.Fatalf("WriteFile failed: %v", err)
+	}
+	externalETag, err := core.ComputeFileETag(filePath)
+	if err != nil {
+		t.Fatalf("ComputeFileETag failed: %v", err)
+	}
+
+	// Stale ifMatch must fail with PreconditionFailedError and not mutate file.
+	err = core.SortTableActionWithOptions(ctx, filePath, "id:asc", false, initialETag)
+	var precondErr *core.PreconditionFailedError
+	if !errors.As(err, &precondErr) {
+		t.Fatalf("expected PreconditionFailedError, got: %v", err)
+	}
+	if precondErr.ExpectedETag != initialETag || precondErr.CurrentETag != externalETag {
+		t.Fatalf("PreconditionFailedError = (%q, %q), want (%q, %q)", precondErr.ExpectedETag, precondErr.CurrentETag, initialETag, externalETag)
+	}
+	afterRejected, err := os.ReadFile(filePath)
+	if err != nil {
+		t.Fatalf("ReadFile failed: %v", err)
+	}
+	if string(afterRejected) != external {
+		t.Fatalf("file mutated despite PreconditionFailedError:\ngot:\n%s\nwant:\n%s", string(afterRejected), external)
+	}
+
+	// Matching ifMatch succeeds and sorts rows.
+	if err := core.SortTableActionWithOptions(ctx, filePath, "id:asc", false, externalETag); err != nil {
+		t.Fatalf("SortTableActionWithOptions with matching ETag failed: %v", err)
+	}
+	_, rows, err := core.ParseFrontmatterAndContent(ctx, filePath, core.ContentModeAll)
+	if err != nil {
+		t.Fatalf("ParseFrontmatterAndContent failed: %v", err)
+	}
+	wantRows := [][]string{{"1", "Alice"}, {"2", "Bob"}, {"3", "Carol"}}
+	if !reflect.DeepEqual(rows, wantRows) {
+		t.Fatalf("sorted rows = %v, want %v", rows, wantRows)
+	}
 }
 
 

@@ -1065,17 +1065,15 @@ func InitTable(ctx context.Context, filePath string, columns []string, cfg Table
 		}
 	}
 
-	_, err = writer.WriteString(FormatGFMLine(finalColumns))
-	if err == nil {
-		_, err = writer.WriteString("\n")
+	if err = WriteGFMLine(writer, finalColumns); err == nil {
+		err = writer.WriteByte('\n')
 	}
 	if err != nil {
 		return err
 	}
 
-	_, err = writer.WriteString(FormatGFMLine(alignments))
-	if err == nil {
-		_, err = writer.WriteString("\n")
+	if err = WriteGFMLine(writer, alignments); err == nil {
+		err = writer.WriteByte('\n')
 	}
 	if err != nil {
 		return err
@@ -1106,9 +1104,8 @@ func InitTable(ctx context.Context, filePath string, columns []string, cfg Table
 	}
 
 	for _, row := range mappedRows {
-		_, err = writer.WriteString(FormatGFMLine(row))
-		if err == nil {
-			_, err = writer.WriteString("\n")
+		if err = WriteGFMLine(writer, row); err == nil {
+			err = writer.WriteByte('\n')
 		}
 		if err != nil {
 			return err

@@ -1,7 +1,10 @@
 package core_test
 
 import (
+	"bufio"
+	"bytes"
 	"context"
+	"errors"
 	"os"
 	"reflect"
 	"strings"
@@ -84,15 +87,96 @@ func TestFormatGFMLine(t *testing.T) {
 			cells: []string{"col1 \\ details", "col2"},
 			want:  `| col1 \\ details | col2 |`,
 		},
+		{
+			name:  "consecutive and mixed escapes",
+			cells: []string{`a|b\c`, `\|`, `||\\`, `|`},
+			want:  `| a\|b\\c | \\\| | \|\|\\\\ | \| |`,
+		},
+		{
+			name:  "empty cells",
+			cells: []string{"", ""},
+			want:  "|  |  |",
+		},
+		{
+			name:  "empty slice",
+			cells: []string{},
+			want:  "|",
+		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			got := core.FormatGFMLine(tt.cells)
 			if got != tt.want {
-				t.Errorf("FormatGFMLine() got = %v, want %v", got, tt.want)
+				t.Errorf("FormatGFMLine() got = %q, want %q", got, tt.want)
+			}
+
+			var sb strings.Builder
+			if err := core.WriteGFMLine(&sb, tt.cells); err != nil {
+				t.Fatalf("WriteGFMLine(strings.Builder) unexpected error: %v", err)
+			}
+			if sb.String() != tt.want {
+				t.Errorf("WriteGFMLine(strings.Builder) got = %q, want %q", sb.String(), tt.want)
+			}
+
+			var buf bytes.Buffer
+			bw := bufio.NewWriter(&buf)
+			if err := core.WriteGFMLine(bw, tt.cells); err != nil {
+				t.Fatalf("WriteGFMLine(bufio.Writer) unexpected error: %v", err)
+			}
+			if err := bw.Flush(); err != nil {
+				t.Fatalf("bufio.Writer.Flush() unexpected error: %v", err)
+			}
+			if buf.String() != tt.want {
+				t.Errorf("WriteGFMLine(bufio.Writer) got = %q, want %q", buf.String(), tt.want)
 			}
 		})
+	}
+}
+
+type failAfterNGFMWriter struct {
+	failAt int
+	calls  int
+	err    error
+}
+
+func (w *failAfterNGFMWriter) WriteByte(c byte) error {
+	w.calls++
+	if w.calls >= w.failAt {
+		return w.err
+	}
+	return nil
+}
+
+func (w *failAfterNGFMWriter) WriteString(s string) (int, error) {
+	w.calls++
+	if w.calls >= w.failAt {
+		return 0, w.err
+	}
+	return len(s), nil
+}
+
+func TestWriteGFMLine_ErrorPropagation(t *testing.T) {
+	sentinel := errors.New("write failed")
+	cells := []string{`abc|def\ghi`, `plain`}
+
+	// Count total write calls on a succeeding writer first.
+	counter := &failAfterNGFMWriter{failAt: 1000, err: sentinel}
+	if err := core.WriteGFMLine(counter, cells); err != nil {
+		t.Fatalf("unexpected error on succeeding writer: %v", err)
+	}
+	totalCalls := counter.calls
+	if totalCalls == 0 {
+		t.Fatal("expected non-zero write calls")
+	}
+
+	// Verify failure at every single write call propagates sentinel error.
+	for failAt := 1; failAt <= totalCalls; failAt++ {
+		w := &failAfterNGFMWriter{failAt: failAt, err: sentinel}
+		err := core.WriteGFMLine(w, cells)
+		if !errors.Is(err, sentinel) {
+			t.Fatalf("failAt=%d: expected error %v, got %v", failAt, sentinel, err)
+		}
 	}
 }
 

@@ -121,18 +121,16 @@ func AtomicWriteTable(ctx context.Context, filePath string, cfg TableConfig, row
 	}
 
 	// Write table headers
-	_, err = writer.WriteString(FormatGFMLine(cfg.Headers))
-	if err == nil {
-		_, err = writer.WriteString("\n")
+	if err = WriteGFMLine(writer, cfg.Headers); err == nil {
+		err = writer.WriteByte('\n')
 	}
 	if err != nil {
 		return err
 	}
 
 	// Write table alignments
-	_, err = writer.WriteString(FormatGFMLine(cfg.Alignments))
-	if err == nil {
-		_, err = writer.WriteString("\n")
+	if err = WriteGFMLine(writer, cfg.Alignments); err == nil {
+		err = writer.WriteByte('\n')
 	}
 	if err != nil {
 		return err
@@ -140,9 +138,8 @@ func AtomicWriteTable(ctx context.Context, filePath string, cfg TableConfig, row
 
 	// Write table rows
 	for _, row := range rows {
-		_, err = writer.WriteString(FormatGFMLine(row))
-		if err == nil {
-			_, err = writer.WriteString("\n")
+		if err = WriteGFMLine(writer, row); err == nil {
+			err = writer.WriteByte('\n')
 		}
 		if err != nil {
 			return err

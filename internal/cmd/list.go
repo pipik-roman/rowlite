@@ -24,13 +24,19 @@ type TableRenderer interface {
 	Render(out io.Writer, headers []string, rows [][]string) error
 }
 
+const gfmStreamBufferSize = 64 * 1024
+
 // GFMRenderer formats and writes the table in Github Flavored Markdown.
 type GFMRenderer struct {
 	Alignments []string
 }
 
 func (g GFMRenderer) Render(out io.Writer, headers []string, rows [][]string) error {
-	if _, err := fmt.Fprintln(out, core.FormatGFMLine(headers)); err != nil {
+	bw := bufio.NewWriterSize(out, gfmStreamBufferSize)
+	if err := core.WriteGFMLine(bw, headers); err != nil {
+		return err
+	}
+	if err := bw.WriteByte('\n'); err != nil {
 		return err
 	}
 	seps := make([]string, len(headers))
@@ -41,15 +47,21 @@ func (g GFMRenderer) Render(out io.Writer, headers []string, rows [][]string) er
 			seps[i] = "---"
 		}
 	}
-	if _, err := fmt.Fprintln(out, core.FormatGFMLine(seps)); err != nil {
+	if err := core.WriteGFMLine(bw, seps); err != nil {
+		return err
+	}
+	if err := bw.WriteByte('\n'); err != nil {
 		return err
 	}
 	for _, row := range rows {
-		if _, err := fmt.Fprintln(out, core.FormatGFMLine(row)); err != nil {
+		if err := core.WriteGFMLine(bw, row); err != nil {
+			return err
+		}
+		if err := bw.WriteByte('\n'); err != nil {
 			return err
 		}
 	}
-	return nil
+	return bw.Flush()
 }
 
 // PrettyRenderer formats and writes the table as an easy-to-read, Unicode-boxed aligned table.

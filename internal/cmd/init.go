@@ -158,7 +158,7 @@ Supports column definitions, autoincrement integer IDs, automatic creation/modif
 
 	cmd.Flags().StringVarP(&columnsVal, columnsFlag, "c", "", "ordered columns (comma-separated)")
 	cmd.Flags().StringVarP(&uniqueVal, uniqueFlag, "u", "", "unique key columns (comma-separated)")
-	cmd.Flags().StringVarP(&sortVal, sortFlag, "s", "", "frontmatter sort rule (e.g., id:asc)")
+	cmd.Flags().StringVarP(&sortVal, sortFlag, "s", "", "comma-separated sort rules (e.g., id:asc, priority desc)")
 	cmd.Flags().BoolVar(&auditVal, auditFlag, false, "enable both creation (created_at) and edit (updated_at) timestamp auditing")
 	cmd.Flags().StringVarP(&auditInsertVal, auditInsertFlag, "i", "", "enable creation timestamp auditing with optional custom column name")
 	cmd.Flags().Lookup(auditInsertFlag).NoOptDefVal = defaultAuditInsert

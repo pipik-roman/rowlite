@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -60,6 +61,81 @@ func TestInitCmd(t *testing.T) {
 	}
 	if !strings.Contains(out, "Sort Configuration: id:asc") {
 		t.Errorf("expected output to contain sort config, got: %s", out)
+	}
+}
+
+func TestInitSortColumns(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "tasks.md")
+	input := "| Status | Task Name | Type |\n| --- | --- | --- |\n| B | aa | 1 |\n| A | aa | 1 |\n| A | bb | 2 |\n| A | bb | 1 |\n"
+	if err := os.WriteFile(path, []byte(input), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	c := silenceCmd(cmd.NewInitCmd())
+	c.SetArgs([]string{path, "-s", "Status asc, Task Name DESC, Type:asc"})
+	if err := c.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	cfg, rows, err := core.ParseFrontmatterAndContent(t.Context(), path, core.ContentModeAll)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Sort != "Status:asc,Task Name:desc,Type:asc" {
+		t.Errorf("unexpected stored sort rule %q", cfg.Sort)
+	}
+	want := [][]string{{"A", "bb", "1"}, {"A", "bb", "2"}, {"A", "aa", "1"}, {"B", "aa", "1"}}
+	if !reflect.DeepEqual(rows, want) {
+		t.Errorf("sorted rows = %v, want %v", rows, want)
+	}
+}
+
+func TestInitSortHeaderEndingInDirection(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "tasks.md")
+	c := silenceCmd(cmd.NewInitCmd())
+	c.SetArgs([]string{path, "-c", "Task,Task Desc,ID", "-s", "Task Desc, ID desc"})
+	if err := c.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	cfg, _, err := core.ParseFrontmatterAndContent(t.Context(), path, core.ContentModeNone)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []core.SortRule{{ColIdx: 1, Dir: "asc"}, {ColIdx: 2, Dir: "desc"}}
+	if !reflect.DeepEqual(cfg.SortRules, want) {
+		t.Errorf("sort rules = %v, want %v", cfg.SortRules, want)
+	}
+}
+
+func TestInitSortMissingColumn(t *testing.T) {
+	for _, rule := range []string{"Missing:asc", "Status:asc, Missing:desc", "Status, Missing desc"} {
+		path := filepath.Join(t.TempDir(), "tasks.md")
+		input := "| Status | Name |\n| --- | --- |\n| B | aa |\n"
+		if err := os.WriteFile(path, []byte(input), 0600); err != nil {
+			t.Fatal(err)
+		}
+		c := silenceCmd(cmd.NewInitCmd())
+		c.SetArgs([]string{path, "-s", rule})
+		if err := c.Execute(); err == nil || !strings.Contains(err.Error(), `sort column "Missing" not found`) {
+			t.Errorf("sort %q returned %v, want a missing column error", rule, err)
+		}
+		data, err := os.ReadFile(path)
+		if err != nil || string(data) != input {
+			t.Errorf("sort %q changed the table: %q, %v", rule, data, err)
+		}
+	}
+}
+
+func TestInitSortIncompleteRule(t *testing.T) {
+	for _, rule := range []string{",Name", "Name:", "Name asc, ,Type desc", "Name:asc,Type:dsc"} {
+		path := filepath.Join(t.TempDir(), "tasks.md")
+		c := silenceCmd(cmd.NewInitCmd())
+		c.SetArgs([]string{path, "-c", "Name,Type", "-s", rule})
+		if err := c.Execute(); err == nil {
+			t.Errorf("expected an error for incomplete rule %q", rule)
+		}
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Errorf("unexpected file after sort %q: %v", rule, err)
+		}
 	}
 }
 

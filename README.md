@@ -132,6 +132,9 @@ rowlite init tasks.md --columns "id,task,status,priority" --autoincrement "id" -
 # Initialize with custom unique key, autoincrement step, and auto-sort rule
 rowlite init tasks.md --columns "id,task,status" --autoincrement "id:10" --unique "id" --sort "id:asc" --audit
 
+# Sort by status first, then by task name within each status
+rowlite init tasks.md --sort "status asc, task desc" --autoincrement "id:10" --unique "id" --audit
+
 # Update frontmatter constraints on an existing table without modifying rows
 rowlite init existing_table.md --autoincrement "id" --audit
 ```

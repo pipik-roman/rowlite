@@ -747,7 +747,7 @@ func SortRows(headers []string, rows [][]string, sortRule string) error {
 		}
 		colIdx, _, err := ResolveColumn(headers, colName)
 		if err != nil {
-			return fmt.Errorf("sort column %w", err)
+			return fmt.Errorf("sort %w", err)
 		}
 		rules = append(rules, SortRule{ColIdx: colIdx, Dir: dir})
 	}
@@ -898,6 +898,39 @@ func IsAuditColumn(colName string, cfg TableConfig) bool {
 	return IsInsertAuditColumn(colName, cfg) || IsEditAuditColumn(colName, cfg)
 }
 
+// Keep the stored column:direction syntax even when init accepts "column direction".
+func normalizeInitSort(headers []string, rule string) (string, error) {
+	parts := strings.Split(rule, ",")
+	for i, part := range parts {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			return "", fmt.Errorf("empty sort rule at position %d", i+1)
+		}
+		if name, dir, ok := strings.Cut(part, ":"); ok {
+			dir = strings.TrimSpace(dir)
+			if !strings.EqualFold(dir, defaultSortDir) && !strings.EqualFold(dir, descSortDir) {
+				return "", fmt.Errorf("invalid sort direction %q for %q: expected asc or desc", dir, name)
+			}
+			parts[i] = strings.TrimSpace(name) + ":" + dir
+			continue
+		}
+		parts[i] = part
+		j := strings.LastIndexAny(part, " \t")
+		if j < 0 {
+			continue
+		}
+		dir := strings.ToLower(part[j+1:])
+		if dir != defaultSortDir && dir != descSortDir {
+			continue
+		}
+		// A header such as "Task Desc" still denotes the whole column.
+		if _, _, err := ResolveColumn(headers, part); err != nil {
+			parts[i] = strings.TrimSpace(part[:j]) + ":" + dir
+		}
+	}
+	return strings.Join(parts, ","), nil
+}
+
 // InitTable writes or updates a GFM table with YAML frontmatter configuration
 func InitTable(ctx context.Context, filePath string, columns []string, cfg TableConfig) error {
 	if len(columns) == 0 {
@@ -908,15 +941,6 @@ func InitTable(ctx context.Context, filePath string, columns []string, cfg Table
 		_, _, err := ResolveColumn(columns, u)
 		if err != nil {
 			return fmt.Errorf("unique column %w", err)
-		}
-	}
-
-	if cfg.Sort != "" {
-		parts := strings.SplitN(cfg.Sort, ":", 2)
-		sortCol := strings.TrimSpace(parts[0])
-		_, _, err := ResolveColumn(columns, sortCol)
-		if err != nil {
-			return fmt.Errorf("sort column %w", err)
 		}
 	}
 
@@ -988,6 +1012,13 @@ func InitTable(ctx context.Context, filePath string, columns []string, cfg Table
 
 	cfg.Headers = finalColumns
 	cfg.Alignments = alignments
+	if cfg.Sort != "" {
+		var err error
+		cfg.Sort, err = normalizeInitSort(finalColumns, cfg.Sort)
+		if err != nil {
+			return err
+		}
+	}
 	frontmatterStr := SerializeConfig(cfg)
 
 	tempFile, tempPath, err := createAtomicTempFile(filePath, 0644)
@@ -1048,8 +1079,8 @@ func InitTable(ctx context.Context, filePath string, columns []string, cfg Table
 		mappedRows = append(mappedRows, newRow)
 	}
 
-	if cfg.Sort != "" {
-		_ = SortRows(finalColumns, mappedRows, cfg.Sort)
+	if err := SortRows(finalColumns, mappedRows, cfg.Sort); err != nil {
+		return err
 	}
 
 	for _, row := range mappedRows {

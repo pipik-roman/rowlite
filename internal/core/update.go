@@ -125,6 +125,87 @@ func ApplyRowUpdate(
 	return newRow, mutatedMap, nil
 }
 
+type compiledCellMutation struct {
+	colIdx int
+	value  string
+}
+
+type compiledRowUpdate struct {
+	headerCount    int
+	mutations      []compiledCellMutation
+	journalPayload map[string]string
+}
+
+func compileRowUpdate(
+	headers []string,
+	resolvedUpdates map[string]string,
+	cfg TableConfig,
+	timestamp string,
+) (compiledRowUpdate, error) {
+	var journalPayload map[string]string
+	if cfg.JournalLog != "" {
+		journalPayload = make(map[string]string, len(resolvedUpdates))
+	}
+
+	updatedByIdx := make(map[int]string, len(resolvedUpdates))
+	mutations := make([]compiledCellMutation, 0, len(resolvedUpdates))
+
+	// Resolve explicit updates once
+	for colName, newVal := range resolvedUpdates {
+		colIdx, canonicalName, err := ResolveColumn(headers, colName)
+		if err != nil {
+			return compiledRowUpdate{}, err
+		}
+		mutations = append(mutations, compiledCellMutation{colIdx: colIdx, value: newVal})
+		updatedByIdx[colIdx] = newVal
+		if journalPayload != nil {
+			journalPayload[canonicalName] = newVal
+		}
+	}
+
+	// Defense-in-depth: check required constraints on modified columns
+	for _, reqIdx := range cfg.RequiredIndices {
+		if reqIdx >= 0 && reqIdx < len(headers) {
+			if newVal, ok := updatedByIdx[reqIdx]; ok {
+				if strings.TrimSpace(newVal) == "" {
+					return compiledRowUpdate{}, fmt.Errorf("constraint violation: column %q is required and cannot be set to empty", headers[reqIdx])
+				}
+			}
+		}
+	}
+
+	// Auto-stamp edit audit columns if not explicitly overridden
+	for _, colIdx := range cfg.AuditIndices {
+		if colIdx >= 0 && colIdx < len(headers) {
+			colName := headers[colIdx]
+			if IsEditAuditColumn(colName, cfg) {
+				if _, explicitlySet := updatedByIdx[colIdx]; !explicitlySet {
+					mutations = append(mutations, compiledCellMutation{colIdx: colIdx, value: timestamp})
+					updatedByIdx[colIdx] = timestamp
+					if journalPayload != nil {
+						journalPayload[colName] = timestamp
+					}
+				}
+			}
+		}
+	}
+
+	return compiledRowUpdate{
+		headerCount:    len(headers),
+		mutations:      mutations,
+		journalPayload: journalPayload,
+	}, nil
+}
+
+func (u compiledRowUpdate) apply(originalRow []string) []string {
+	newRow := make([]string, u.headerCount)
+	copy(newRow, originalRow)
+	for _, m := range u.mutations {
+		newRow[m.colIdx] = m.value
+	}
+	return newRow
+}
+
 // UpdateWithOptions parses the table and updates matching rows applying WHERE filters, positional slicing, constraints, and OCC.
 // It requires allowAll to be true if neither WHERE filters nor positional options are specified.
 // If dryRun is true, it simulates the selection and returns the number of matching rows without modifying the file.
@@ -280,6 +361,10 @@ func inMemoryUpdateAndSort(
 	}
 
 	timestamp := time.Now().Format(timestampFormat)
+	rowPlan, err := compileRowUpdate(cfgAll.Headers, resolvedUpdates, cfgAll, timestamp)
+	if err != nil {
+		return 0, err
+	}
 	type journalEntry struct {
 		rowKey  string
 		payload map[string]string
@@ -291,10 +376,7 @@ func inMemoryUpdateAndSort(
 	// Validate and apply updates
 	for idx, row := range allRows {
 		if targetSet[idx] {
-			newRow, mutated, err := ApplyRowUpdate(cfgAll.Headers, row, resolvedUpdates, cfgAll, timestamp)
-			if err != nil {
-				return 0, err
-			}
+			newRow := rowPlan.apply(row)
 
 			// Validate unique keys
 			if isUniqueKeyModified {
@@ -328,7 +410,7 @@ func inMemoryUpdateAndSort(
 					}
 				}
 				rowKey := ComputeRowKey(cfgAll, idx+1, rowMap)
-				journalEntries = append(journalEntries, journalEntry{rowKey: rowKey, payload: mutated})
+				journalEntries = append(journalEntries, journalEntry{rowKey: rowKey, payload: rowPlan.journalPayload})
 			}
 		}
 	}
@@ -377,6 +459,11 @@ func streamUpdateWorkfile(
 		return 0, err
 	}
 
+	rowPlan, err := compileRowUpdate(cfg.Headers, resolvedUpdates, cfg, timestamp)
+	if err != nil {
+		return 0, err
+	}
+
 	// Single-Pass execution for forward queries (StrategyEarlyExit, StrategyAll)
 	if (plan.Strategy == StrategyEarlyExit || plan.Strategy == StrategyAll) && !plan.FallbackSlicing {
 		matchCount := 0
@@ -407,10 +494,7 @@ func streamUpdateWorkfile(
 				isTargeted := plan.MatchesTarget(matchCount)
 				matchCount++
 				if isTargeted {
-					newCells, mutated, err := ApplyRowUpdate(cfg.Headers, cells, resolvedUpdates, cfg, timestamp)
-					if err != nil {
-						return nil, err
-					}
+					newCells := rowPlan.apply(cells)
 
 					if isUniqueKeyModified {
 						for _, uIdx := range cfg.UniqueIndices {
@@ -435,7 +519,7 @@ func streamUpdateWorkfile(
 							Type:           ActionUpdate,
 							Cells:          newCells,
 							JournalOp:      "UPDATE",
-							JournalPayload: mutated,
+							JournalPayload: rowPlan.journalPayload,
 						},
 					}, nil
 				}
@@ -480,10 +564,7 @@ func streamUpdateWorkfile(
 		}
 
 		if targetSet[physicalRowIdx] {
-			newCells, mutated, err := ApplyRowUpdate(cfg.Headers, cells, resolvedUpdates, cfg, timestamp)
-			if err != nil {
-				return nil, err
-			}
+			newCells := rowPlan.apply(cells)
 
 			if isUniqueKeyModified {
 				for _, uIdx := range cfg.UniqueIndices {
@@ -508,7 +589,7 @@ func streamUpdateWorkfile(
 					Type:           ActionUpdate,
 					Cells:          newCells,
 					JournalOp:      "UPDATE",
-					JournalPayload: mutated,
+					JournalPayload: rowPlan.journalPayload,
 				},
 			}, nil
 		}

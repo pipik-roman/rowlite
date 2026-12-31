@@ -19,7 +19,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout Repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
       - name: Parse Version & Release Tag
         id: parse_version
@@ -91,8 +93,15 @@ jobs:
           cat server.json
 
       - name: Install mcp-publisher
+        env:
+          MCP_PUBLISHER_VERSION: v1.8.61
+          MCP_PUBLISHER_SHA256: 039c203f359a4546175ff29586e998707c988c74d8dc50e632259abf8dd82be5
         run: |
-          curl -L "https://github.com/modelcontextprotocol/registry/releases/latest/download/mcp-publisher_linux_amd64.tar.gz" | tar xz mcp-publisher
+          ARCHIVE="mcp-publisher_linux_amd64.tar.gz"
+          curl -fsSL "https://github.com/modelcontextprotocol/registry/releases/download/${MCP_PUBLISHER_VERSION}/${ARCHIVE}" -o "${ARCHIVE}"
+          echo "${MCP_PUBLISHER_SHA256}  ${ARCHIVE}" | sha256sum -c -
+          tar xz -f "${ARCHIVE}" mcp-publisher
+          rm -f "${ARCHIVE}"
           chmod +x mcp-publisher
           sudo mv mcp-publisher /usr/local/bin/
 

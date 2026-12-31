@@ -140,7 +140,6 @@ func (tc TableConfig) IsSortedBy(colName string, sortingDir string) bool {
 	return tc.SortRules[0].ColIdx == colIdx && tc.SortRules[0].Dir == dir
 }
 
-
 // MatchedRow represents a single table row along with its 0-based index.
 type MatchedRow struct {
 	Index int      // 0-based row index in the original table rows slice
@@ -728,9 +727,10 @@ func CompareCells(a, b string) int {
 
 // CompareRows compares two rows based on SortRules.
 // It returns:
-//   -1 if rowA < rowB
-//    1 if rowA > rowB
-//    0 if rowA == rowB
+//
+//	-1 if rowA < rowB
+//	 1 if rowA > rowB
+//	 0 if rowA == rowB
 func CompareRows(rowA, rowB []string, rules []SortRule) int {
 	for _, rule := range rules {
 		if rule.ColIdx >= len(rowA) || rule.ColIdx >= len(rowB) {
@@ -1428,7 +1428,6 @@ func CountWithOptions(ctx context.Context, filePath string, where []string, posO
 func Count(ctx context.Context, filePath string, where []string) (int, error) {
 	return CountWithOptions(ctx, filePath, where, PositionalOptions{})
 }
-
 
 // Normalize transforms a string into a canonical lowercase form stripping separators.
 // Example: "Item Name" -> "itemname", "item_name" -> "itemname"

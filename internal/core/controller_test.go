@@ -1358,5 +1358,3 @@ func TestSortTableActionWithOptions_OCC(t *testing.T) {
 		t.Fatalf("sorted rows = %v, want %v", rows, wantRows)
 	}
 }
-
-

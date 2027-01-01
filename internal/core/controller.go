@@ -140,7 +140,6 @@ func (tc TableConfig) IsSortedBy(colName string, sortingDir string) bool {
 	return tc.SortRules[0].ColIdx == colIdx && tc.SortRules[0].Dir == dir
 }
 
-
 // MatchedRow represents a single table row along with its 0-based index.
 type MatchedRow struct {
 	Index int      // 0-based row index in the original table rows slice
@@ -502,7 +501,7 @@ func ParseFrontmatterAndContent(ctx context.Context, filePath string, mode Conte
 			}
 			colIdx, _, err := ResolveColumn(headers, sortColName)
 			if err != nil {
-				return TableConfig{}, nil, fmt.Errorf("sort column %w", err)
+				return TableConfig{}, nil, fmt.Errorf("sort %w", err)
 			}
 			cfg.SortRules = append(cfg.SortRules, SortRule{ColIdx: colIdx, Dir: dir})
 		}
@@ -667,7 +666,11 @@ func SerializeConfig(cfg TableConfig) string {
 	}
 	if cfg.Sort != "" {
 		sb.WriteString("  sort: ")
-		sb.WriteString(cfg.Sort)
+		if strings.ContainsAny(cfg.Sort, "#[]{}&*!|>'\"%@`") {
+			sb.WriteString(strconv.Quote(cfg.Sort))
+		} else {
+			sb.WriteString(cfg.Sort)
+		}
 		sb.WriteByte('\n')
 	}
 	if cfg.Audit.Insert != "" || cfg.Audit.Edit != "" {
@@ -728,9 +731,10 @@ func CompareCells(a, b string) int {
 
 // CompareRows compares two rows based on SortRules.
 // It returns:
-//   -1 if rowA < rowB
-//    1 if rowA > rowB
-//    0 if rowA == rowB
+//
+//	-1 if rowA < rowB
+//	 1 if rowA > rowB
+//	 0 if rowA == rowB
 func CompareRows(rowA, rowB []string, rules []SortRule) int {
 	for _, rule := range rules {
 		if rule.ColIdx >= len(rowA) || rule.ColIdx >= len(rowB) {
@@ -953,8 +957,8 @@ func normalizeInitSort(headers []string, rule string) (string, error) {
 			return "", fmt.Errorf("empty sort rule at position %d", i+1)
 		}
 		if name, dir, ok := strings.Cut(part, ":"); ok {
-			dir = strings.TrimSpace(dir)
-			if !strings.EqualFold(dir, defaultSortDir) && !strings.EqualFold(dir, descSortDir) {
+			dir = strings.ToLower(strings.TrimSpace(dir))
+			if dir != defaultSortDir && dir != descSortDir {
 				return "", fmt.Errorf("invalid sort direction %q for %q: expected asc or desc", dir, name)
 			}
 			parts[i] = strings.TrimSpace(name) + ":" + dir
@@ -1004,46 +1008,29 @@ func InitTable(ctx context.Context, filePath string, columns []string, cfg Table
 		}
 	}
 
-	// Build finalColumns by appending auto-generated audit columns to user columns list if not already present
-	var finalColumns []string
-	finalColumns = append(finalColumns, columns...)
-
-	if cfg.Audit.Insert != "" {
-		found := false
-		for _, c := range finalColumns {
-			if c == cfg.Audit.Insert {
-				found = true
-				break
-			}
+	// Resolve audit names just like sort keys so "Created At" and
+	// "created_at" never produce a second, empty column.
+	finalColumns := append([]string(nil), columns...)
+	for _, name := range []string{cfg.Audit.Insert, cfg.Audit.Edit} {
+		if name == "" {
+			continue
 		}
-		if !found {
-			finalColumns = append(finalColumns, cfg.Audit.Insert)
-		}
-	}
-
-	if cfg.Audit.Edit != "" {
-		found := false
-		for _, c := range finalColumns {
-			if c == cfg.Audit.Edit {
-				found = true
-				break
-			}
-		}
-		if !found {
-			finalColumns = append(finalColumns, cfg.Audit.Edit)
+		if _, _, err := ResolveColumn(finalColumns, name); err != nil {
+			finalColumns = append(finalColumns, name)
 		}
 	}
 
 	var existingRows [][]string
 	var oldHeaders []string
 	var alignments []string
-	if _, err := os.Stat(filePath); err == nil {
+	if info, err := os.Stat(filePath); err == nil && info.Size() > 0 {
 		cfgParsed, rows, parseErr := ParseFrontmatterAndContent(ctx, filePath, ContentModeAll)
-		if parseErr == nil {
-			existingRows = rows
-			oldHeaders = cfgParsed.Headers
-			alignments = cfgParsed.Alignments
+		if parseErr != nil {
+			return fmt.Errorf("failed to read existing table: %w", parseErr)
 		}
+		existingRows = rows
+		oldHeaders = cfgParsed.Headers
+		alignments = cfgParsed.Alignments
 	}
 
 	if len(alignments) == 0 {
@@ -1072,6 +1059,31 @@ func InitTable(ctx context.Context, filePath string, columns []string, cfg Table
 			return err
 		}
 	}
+
+	var mappedRows [][]string
+	for _, row := range existingRows {
+		newRow := make([]string, len(finalColumns))
+		for i, col := range finalColumns {
+			oldIdx := -1
+			for j, oh := range oldHeaders {
+				if oh == col {
+					oldIdx = j
+					break
+				}
+			}
+			if oldIdx != -1 && oldIdx < len(row) {
+				newRow[i] = row[oldIdx]
+			} else {
+				newRow[i] = ""
+			}
+		}
+		mappedRows = append(mappedRows, newRow)
+	}
+
+	if err := SortRows(finalColumns, mappedRows, cfg.Sort); err != nil {
+		return err
+	}
+
 	frontmatterStr := SerializeConfig(cfg)
 
 	tempFile, tempPath, err := createAtomicTempFile(filePath, 0644)
@@ -1107,30 +1119,6 @@ func InitTable(ctx context.Context, filePath string, columns []string, cfg Table
 		err = writer.WriteByte('\n')
 	}
 	if err != nil {
-		return err
-	}
-
-	var mappedRows [][]string
-	for _, row := range existingRows {
-		newRow := make([]string, len(finalColumns))
-		for i, col := range finalColumns {
-			oldIdx := -1
-			for j, oh := range oldHeaders {
-				if oh == col {
-					oldIdx = j
-					break
-				}
-			}
-			if oldIdx != -1 && oldIdx < len(row) {
-				newRow[i] = row[oldIdx]
-			} else {
-				newRow[i] = ""
-			}
-		}
-		mappedRows = append(mappedRows, newRow)
-	}
-
-	if err := SortRows(finalColumns, mappedRows, cfg.Sort); err != nil {
 		return err
 	}
 
@@ -1459,7 +1447,6 @@ func CountWithOptions(ctx context.Context, filePath string, where []string, posO
 func Count(ctx context.Context, filePath string, where []string) (int, error) {
 	return CountWithOptions(ctx, filePath, where, PositionalOptions{})
 }
-
 
 // Normalize transforms a string into a canonical lowercase form stripping separators.
 // Example: "Item Name" -> "itemname", "item_name" -> "itemname"

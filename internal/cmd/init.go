@@ -54,7 +54,7 @@ Supports column definitions, autoincrement integer IDs, automatic creation/modif
 
   # Shorthand flag aliases are also available (-c, -a, -i, -e, or combined -ie)
   rowlite init tasks.md -c id,task,status -a id -ie`,
-		Args:  cobra.ExactArgs(1),
+		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			filePath := args[0]
 
@@ -129,12 +129,9 @@ Supports column definitions, autoincrement integer IDs, automatic creation/modif
 				if len(headers) == 0 {
 					return fmt.Errorf("existing file has no table headers; please specify --columns to initialize a table")
 				}
-				// Filter out audit columns because InitTable will append them automatically
-				for _, h := range headers {
-					if !core.IsAuditColumn(h, cfg) {
-						columns = append(columns, h)
-					}
-				}
+				// InitTable only adds explicitly requested audit columns. Keep
+				// existing ones with their rows when re-sorting without --audit.
+				columns = headers
 			} else {
 				columns = strings.Split(columnsVal, ",")
 				for i := range columns {
@@ -153,6 +150,7 @@ Supports column definitions, autoincrement integer IDs, automatic creation/modif
 						if !reflect.DeepEqual(columns, existingUserCols) {
 							return fmt.Errorf("specified columns %v do not match existing table structure %v; run without --columns flag to preserve structure", columns, existingUserCols)
 						}
+						columns = cfgParsed.Headers
 					}
 				}
 			}

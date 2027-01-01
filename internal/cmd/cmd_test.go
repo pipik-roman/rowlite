@@ -72,7 +72,7 @@ func TestInitSortColumns(t *testing.T) {
 	}
 
 	c := silenceCmd(cmd.NewInitCmd())
-	c.SetArgs([]string{path, "-s", "Status asc, Task Name DESC, Type:asc"})
+	c.SetArgs([]string{path, "-s", "Status asc, Task Name DESC, Type:ASC"})
 	if err := c.Execute(); err != nil {
 		t.Fatal(err)
 	}
@@ -103,6 +103,44 @@ func TestInitSortHeaderEndingInDirection(t *testing.T) {
 	want := []core.SortRule{{ColIdx: 1, Dir: "asc"}, {ColIdx: 2, Dir: "desc"}}
 	if !reflect.DeepEqual(cfg.SortRules, want) {
 		t.Errorf("sort rules = %v, want %v", cfg.SortRules, want)
+	}
+}
+
+func TestInitSortExistingColumns(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "tasks.md")
+	input := "| # Score | Created At |\n| --- | --- |\n| 1 | first |\n| 2 | second |\n"
+	if err := os.WriteFile(path, []byte(input), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	c := silenceCmd(cmd.NewInitCmd())
+	c.SetArgs([]string{path, "-s", "# Score desc"})
+	if err := c.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	cfg, rows, err := core.ParseFrontmatterAndContent(t.Context(), path, core.ContentModeAll)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Sort != "# Score:desc" {
+		t.Errorf("sort rule after reading the table = %q", cfg.Sort)
+	}
+	want := [][]string{{"2", "second"}, {"1", "first"}}
+	if !reflect.DeepEqual(rows, want) {
+		t.Errorf("sorted rows = %v, want %v", rows, want)
+	}
+	c = silenceCmd(cmd.NewInitCmd())
+	c.SetArgs([]string{path, "--audit", "-s", "created_at asc"})
+	if err := c.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	cfg, rows, err = core.ParseFrontmatterAndContent(t.Context(), path, core.ContentModeAll)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(cfg.Headers, []string{"# Score", "Created At", "updated_at"}) ||
+		!reflect.DeepEqual(rows, [][]string{{"1", "first", ""}, {"2", "second", ""}}) {
+		t.Errorf("expected the existing audit column to determine order, got %v %v", cfg.Headers, rows)
 	}
 }
 

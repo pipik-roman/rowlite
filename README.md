@@ -136,7 +136,7 @@ rowlite init tasks.md --columns "id,task,status,priority" --required "task,statu
 rowlite init tasks.md --columns "id,task,status" --autoincrement "id:10" --unique "id" --sort "id:asc" --audit
 
 # Sort by status first, then by task name within each status
-rowlite init tasks.md --sort "status asc, task desc" --autoincrement "id:10" --unique "id" --audit
+rowlite init queue.md --columns "id,task,status" --required "task" --sort "status asc, task desc" --audit
 
 # Update frontmatter constraints on an existing table without modifying rows
 rowlite init existing_table.md --autoincrement "id" --audit

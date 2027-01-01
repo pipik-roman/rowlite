@@ -52,25 +52,66 @@ func SplitGFMLine(line string) ([]string, error) {
 	return cells, nil
 }
 
-// FormatGFMLine formats a list of cell strings into a standard GFM pipe-separated line.
-func FormatGFMLine(cells []string) string {
-	var buf bytes.Buffer
-	buf.WriteByte('|')
+// GFMWriter is the minimal writer interface required by WriteGFMLine.
+// Both *bufio.Writer and *strings.Builder satisfy this interface.
+type GFMWriter interface {
+	io.StringWriter
+	io.ByteWriter
+}
+
+// WriteGFMLine writes a list of cell strings formatted as a standard GFM pipe-separated line
+// directly to w without allocating an intermediate string.
+func WriteGFMLine(w GFMWriter, cells []string) error {
+	if err := w.WriteByte('|'); err != nil {
+		return err
+	}
 	for _, cell := range cells {
-		buf.WriteByte(' ')
+		if err := w.WriteByte(' '); err != nil {
+			return err
+		}
+		start := 0
 		for i := 0; i < len(cell); i++ {
 			c := cell[i]
-			if c == '|' {
-				buf.WriteString(`\|`)
-			} else if c == '\\' {
-				buf.WriteString(`\\`)
-			} else {
-				buf.WriteByte(c)
+			if c == '|' || c == '\\' {
+				if i > start {
+					if _, err := w.WriteString(cell[start:i]); err != nil {
+						return err
+					}
+				}
+				if c == '|' {
+					if _, err := w.WriteString(`\|`); err != nil {
+						return err
+					}
+				} else {
+					if _, err := w.WriteString(`\\`); err != nil {
+						return err
+					}
+				}
+				start = i + 1
 			}
 		}
-		buf.WriteString(" |")
+		if start < len(cell) {
+			if _, err := w.WriteString(cell[start:]); err != nil {
+				return err
+			}
+		}
+		if _, err := w.WriteString(" |"); err != nil {
+			return err
+		}
 	}
-	return buf.String()
+	return nil
+}
+
+// FormatGFMLine formats a list of cell strings into a standard GFM pipe-separated line.
+func FormatGFMLine(cells []string) string {
+	n := 1 + len(cells)*3
+	for _, cell := range cells {
+		n += len(cell)
+	}
+	var sb strings.Builder
+	sb.Grow(n)
+	_ = WriteGFMLine(&sb, cells)
+	return sb.String()
 }
 
 // ValidateSeparatorLine checks if a parsed set of GFM cells corresponds to a table header separator.

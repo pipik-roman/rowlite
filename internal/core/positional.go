@@ -23,6 +23,23 @@ func (p PositionalOptions) IsZero() bool {
 	return p.Head == nil && p.Tail == nil && strings.TrimSpace(p.Index) == "" && p.Offset == 0 && p.Limit == nil && !p.IncludeRowNumber
 }
 
+// Validate validates that positional option bounds and values are non-negative and valid.
+func (p PositionalOptions) Validate() error {
+	if p.Offset < 0 {
+		return fmt.Errorf("offset cannot be negative (got %d)", p.Offset)
+	}
+	if p.Limit != nil && *p.Limit <= 0 {
+		return fmt.Errorf("limit must be greater than 0 (got %d)", *p.Limit)
+	}
+	if p.Head != nil && *p.Head <= 0 {
+		return fmt.Errorf("head must be greater than 0 (got %d)", *p.Head)
+	}
+	if p.Tail != nil && *p.Tail <= 0 {
+		return fmt.Errorf("tail must be greater than 0 (got %d)", *p.Tail)
+	}
+	return nil
+}
+
 // normalizeRelativeIndex converts negative index (relative to totalRows) to 0-based index.
 func normalizeRelativeIndex(idx int, totalRows int) (int, error) {
 	if idx < 0 {
@@ -185,17 +202,8 @@ func ParseIndexSpec(spec string, totalRows int) ([]int, error) {
 
 // ResolvePositionalIndices evaluates PositionalOptions over totalRows to return an ordered slice of target row indices.
 func ResolvePositionalIndices(totalRows int, opts PositionalOptions) ([]int, error) {
-	if opts.Offset < 0 {
-		return nil, fmt.Errorf("offset cannot be negative (got %d)", opts.Offset)
-	}
-	if opts.Limit != nil && *opts.Limit <= 0 {
-		return nil, fmt.Errorf("limit must be greater than 0 (got %d)", *opts.Limit)
-	}
-	if opts.Head != nil && *opts.Head <= 0 {
-		return nil, fmt.Errorf("head must be greater than 0 (got %d)", *opts.Head)
-	}
-	if opts.Tail != nil && *opts.Tail <= 0 {
-		return nil, fmt.Errorf("tail must be greater than 0 (got %d)", *opts.Tail)
+	if err := opts.Validate(); err != nil {
+		return nil, err
 	}
 
 	if totalRows <= 0 {

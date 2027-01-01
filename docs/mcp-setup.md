@@ -134,3 +134,37 @@ Crush uses a top-level `"mcp"` key in global (`~/.config/crush/crush.json`) or w
   }
 }
 ```
+
+---
+
+## 3. Workspace Roots & Relative Path Resolution
+
+Rowlite's MCP server provides seamless resolution for relative file paths (e.g. `file: "tasks.table.md"`) through standard MCP workspace root discovery and explicit CLI options:
+
+### Protocol Discovery (`roots/list`)
+Clients supporting the Model Context Protocol `roots/list` capability (such as Google Antigravity, Cursor, Claude Desktop, and VS Code) automatically advertise their active workspace directories to Rowlite.
+* **Dynamic Updates**: Rowlite listens for `notifications/roots/list_changed` notifications from the client, updating cached roots on-the-fly without needing server restarts.
+* **Multi-Root Workspaces**: In multi-root workspaces, Rowlite probes each client root to find existing table files. When initializing or creating a new table, it defaults to the primary (first) workspace root.
+
+### Explicit `--root` Flag
+If running Rowlite in a custom environment or with clients that do not support `roots/list`, you can explicitly pass the `--root` (or `-r`) flag in your client's command arguments:
+
+```json
+{
+  "mcpServers": {
+    "rowlite": {
+      "command": "/path/to/rowlite",
+      "args": ["mcp", "--root", "/path/to/project"]
+    }
+  }
+}
+```
+
+### Path Resolution Semantics & Fail-Fast Error
+* **Absolute Paths**: Any absolute path (e.g. `/path/to/table.md` or `C:\path\to\table.md`) is used directly without modification.
+* **Relative Paths**: Resolved against the explicit `--root` (highest precedence) or client roots discovered via `roots/list`.
+* **Fail-Fast Safety**: If a relative path is passed and no workspace root is configured, Rowlite fails immediately with an actionable error message rather than silently operating against an unpredictable daemon directory:
+  ```text
+  relative path 'tasks.table.md' provided but no workspace root is configured; provide an absolute path, configure 'rowlite mcp --root', or connect via a client supporting 'roots/list'
+  ```
+

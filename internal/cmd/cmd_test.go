@@ -704,7 +704,7 @@ func TestListAndCountPositionalOptions(t *testing.T) {
 	listCmd := silenceCmd(cmd.NewListCmd())
 	var buf bytes.Buffer
 	listCmd.SetOut(&buf)
-	listCmd.SetArgs([]string{dbPath, "--head", "2"})
+	listCmd.SetArgs([]string{dbPath, "--head=2"})
 	if err := listCmd.Execute(); err != nil {
 		t.Fatalf("head list failed: %v", err)
 	}
@@ -717,7 +717,7 @@ func TestListAndCountPositionalOptions(t *testing.T) {
 	listCmd = silenceCmd(cmd.NewListCmd())
 	buf.Reset()
 	listCmd.SetOut(&buf)
-	listCmd.SetArgs([]string{dbPath, "--tail", "2"})
+	listCmd.SetArgs([]string{dbPath, "--tail=2"})
 	if err := listCmd.Execute(); err != nil {
 		t.Fatalf("tail list failed: %v", err)
 	}
@@ -730,7 +730,7 @@ func TestListAndCountPositionalOptions(t *testing.T) {
 	listCmd = silenceCmd(cmd.NewListCmd())
 	buf.Reset()
 	listCmd.SetOut(&buf)
-	listCmd.SetArgs([]string{dbPath, "--head", "2", "--tail", "2"})
+	listCmd.SetArgs([]string{dbPath, "--head=2", "--tail=2"})
 	if err := listCmd.Execute(); err != nil {
 		t.Fatalf("head/tail partition list failed: %v", err)
 	}
@@ -795,7 +795,7 @@ func TestListAndCountPositionalOptions(t *testing.T) {
 	listCmd = silenceCmd(cmd.NewListCmd())
 	buf.Reset()
 	listCmd.SetOut(&buf)
-	listCmd.SetArgs([]string{dbPath, "--where", "status==active", "--head", "2"})
+	listCmd.SetArgs([]string{dbPath, "--where", "status==active", "--head=2"})
 	if err := listCmd.Execute(); err != nil {
 		t.Fatalf("where + head list failed: %v", err)
 	}
@@ -808,7 +808,7 @@ func TestListAndCountPositionalOptions(t *testing.T) {
 	listCmd = silenceCmd(cmd.NewListCmd())
 	buf.Reset()
 	listCmd.SetOut(&buf)
-	listCmd.SetArgs([]string{dbPath, "--head", "2", "--format", "json", "--include-row-number"})
+	listCmd.SetArgs([]string{dbPath, "--head=2", "--format", "json", "--include-row-number"})
 	if err := listCmd.Execute(); err != nil {
 		t.Fatalf("json with row number failed: %v", err)
 	}
@@ -821,7 +821,7 @@ func TestListAndCountPositionalOptions(t *testing.T) {
 	listCmd = silenceCmd(cmd.NewListCmd())
 	buf.Reset()
 	listCmd.SetOut(&buf)
-	listCmd.SetArgs([]string{dbPath, "--head", "1", "--format", "pretty", "--include-row-number"})
+	listCmd.SetArgs([]string{dbPath, "--head=1", "--format", "pretty", "--include-row-number"})
 	if err := listCmd.Execute(); err != nil {
 		t.Fatalf("pretty with row number failed: %v", err)
 	}
@@ -834,7 +834,7 @@ func TestListAndCountPositionalOptions(t *testing.T) {
 	countCmd := silenceCmd(cmd.NewCountCmd())
 	var countBuf bytes.Buffer
 	countCmd.SetOut(&countBuf)
-	countCmd.SetArgs([]string{dbPath, "--head", "3"})
+	countCmd.SetArgs([]string{dbPath, "--head=3"})
 	if err := countCmd.Execute(); err != nil {
 		t.Fatalf("count head failed: %v", err)
 	}
@@ -846,7 +846,7 @@ func TestListAndCountPositionalOptions(t *testing.T) {
 	countCmd = silenceCmd(cmd.NewCountCmd())
 	countBuf.Reset()
 	countCmd.SetOut(&countBuf)
-	countCmd.SetArgs([]string{dbPath, "--where", "status==active", "--head", "2"})
+	countCmd.SetArgs([]string{dbPath, "--where", "status==active", "--head=2"})
 	if err := countCmd.Execute(); err != nil {
 		t.Fatalf("count where+head failed: %v", err)
 	}
@@ -909,7 +909,7 @@ func TestFilterFirst_ExecutionOrder_DistinctFromPositionFirst(t *testing.T) {
 	listCmd := silenceCmd(cmd.NewListCmd())
 	var listBuf bytes.Buffer
 	listCmd.SetOut(&listBuf)
-	listCmd.SetArgs([]string{dbPath, "--where", "status==Pending", "--head", "2", "--include-row-number"})
+	listCmd.SetArgs([]string{dbPath, "--where", "status==Pending", "--head=2", "--include-row-number"})
 	if err := listCmd.Execute(); err != nil {
 		t.Fatalf("list failed: %v", err)
 	}
@@ -953,7 +953,7 @@ func TestFilterFirst_ExecutionOrder_DistinctFromPositionFirst(t *testing.T) {
 	countCmd := silenceCmd(cmd.NewCountCmd())
 	var countBuf bytes.Buffer
 	countCmd.SetOut(&countBuf)
-	countCmd.SetArgs([]string{dbPath, "--where", "status==Pending", "--head", "2"})
+	countCmd.SetArgs([]string{dbPath, "--where", "status==Pending", "--head=2"})
 	if err := countCmd.Execute(); err != nil {
 		t.Fatalf("count failed: %v", err)
 	}
@@ -1317,7 +1317,7 @@ func TestDeleteCmd_PositionalSlicing(t *testing.T) {
 	delCmd := silenceCmd(cmd.NewDeleteCmd())
 	var delBuf bytes.Buffer
 	delCmd.SetOut(&delBuf)
-	delCmd.SetArgs([]string{dbPath, "--head", "2", "--verbose"})
+	delCmd.SetArgs([]string{dbPath, "--head=2", "--verbose"})
 	if err := delCmd.Execute(); err != nil {
 		t.Fatalf("delete head failed: %v", err)
 	}
@@ -1448,6 +1448,193 @@ func TestDeleteCmd_OCC(t *testing.T) {
 	}
 }
 
+func TestInitCmd_RequiredFlag(t *testing.T) {
+	tmpDir := t.TempDir()
+	dbPath := filepath.Join(tmpDir, "req_init.md")
 
+	// 1. Success with -r shorthand and multiple columns
+	c := silenceCmd(cmd.NewInitCmd())
+	var buf bytes.Buffer
+	c.SetOut(&buf)
+	c.SetArgs([]string{dbPath, "--columns", "id,task,status", "-r", "task,status"})
 
+	err := c.Execute()
+	if err != nil {
+		t.Fatalf("init command with -r flag failed: %v", err)
+	}
 
+	data, err := os.ReadFile(dbPath)
+	if err != nil {
+		t.Fatalf("failed to read created file: %v", err)
+	}
+	content := string(data)
+	if !strings.Contains(content, "required: [task, status]") {
+		t.Errorf("expected frontmatter to contain 'required: [task, status]', got:\n%s", content)
+	}
+
+	// 2. Failure with invalid required column
+	invalidPath := filepath.Join(tmpDir, "invalid_col.md")
+	c2 := silenceCmd(cmd.NewInitCmd())
+	c2.SetArgs([]string{invalidPath, "--columns", "id,task", "--required", "nonexistent"})
+	err = c2.Execute()
+	if err == nil {
+		t.Fatalf("expected init to fail with invalid required column, got nil")
+	}
+	if !strings.Contains(err.Error(), "required column") {
+		t.Errorf("expected error mentioning required column, got: %v", err)
+	}
+}
+
+func TestStructureCmd_RequiredColumns(t *testing.T) {
+	tmpDir := t.TempDir()
+	dbPath := filepath.Join(tmpDir, "struct_req.md")
+	content := `---
+rowlite:
+  required: [task, status]
+---
+| id | task | status |
+| --- | --- | --- |
+`
+	if err := os.WriteFile(dbPath, []byte(content), 0644); err != nil {
+		t.Fatalf("failed to write test table: %v", err)
+	}
+
+	structCmd := silenceCmd(cmd.NewStructureCmd())
+	var structBuf bytes.Buffer
+	structCmd.SetOut(&structBuf)
+	structCmd.SetArgs([]string{dbPath})
+
+	if err := structCmd.Execute(); err != nil {
+		t.Fatalf("structure command failed: %v", err)
+	}
+
+	out := structBuf.String()
+	if !strings.Contains(out, "Required Columns: task, status") {
+		t.Errorf("expected structure output to contain 'Required Columns: task, status', got:\n%s", out)
+	}
+}
+
+func TestAppendCmd_RequiredConstraint(t *testing.T) {
+	tmpDir := t.TempDir()
+	dbPath := filepath.Join(tmpDir, "append_req.md")
+	content := `---
+rowlite:
+  required: [task]
+---
+| id | task | status |
+| --- | --- | --- |
+`
+	if err := os.WriteFile(dbPath, []byte(content), 0644); err != nil {
+		t.Fatalf("failed to write test table: %v", err)
+	}
+
+	appendCmd := silenceCmd(cmd.NewAppendCmd())
+	appendCmd.SetArgs([]string{dbPath, `{"id":"1"}`})
+	err := appendCmd.Execute()
+	if err == nil {
+		t.Fatalf("expected append to fail when omitting required column 'task', but it succeeded")
+	}
+	if !strings.Contains(err.Error(), "constraint violation") {
+		t.Errorf("expected error containing 'constraint violation', got: %v", err)
+	}
+}
+
+func TestUpdateCmd_RequiredConstraint(t *testing.T) {
+	tmpDir := t.TempDir()
+	dbPath := filepath.Join(tmpDir, "update_req.md")
+	content := `---
+rowlite:
+  required: [task]
+---
+| id | task | status |
+| --- | --- | --- |
+| 1 | Original | TODO |
+`
+	if err := os.WriteFile(dbPath, []byte(content), 0644); err != nil {
+		t.Fatalf("failed to write test table: %v", err)
+	}
+
+	updateCmd := silenceCmd(cmd.NewUpdateCmd())
+	updateCmd.SetArgs([]string{dbPath, "--where", "id == 1", "--set", "task="})
+	err := updateCmd.Execute()
+	if err == nil {
+		t.Fatalf("expected update to fail when setting required column 'task' to empty, but it succeeded")
+	}
+	if !strings.Contains(err.Error(), "cannot be set to empty") {
+		t.Errorf("expected error containing 'cannot be set to empty', got: %v", err)
+	}
+}
+
+func TestAppendCmd_JSONPrimitives(t *testing.T) {
+	tmpDir := t.TempDir()
+	dbPath := filepath.Join(tmpDir, "posts.md")
+
+	// 1. Initialize table
+	initCmd := silenceCmd(cmd.NewInitCmd())
+	initCmd.SetArgs([]string{dbPath, "--columns", "id,impressions,active"})
+	if err := initCmd.Execute(); err != nil {
+		t.Fatalf("init failed: %v", err)
+	}
+
+	// 2. Append using positional JSON with number and boolean primitives
+	appendCmd1 := silenceCmd(cmd.NewAppendCmd())
+	appendCmd1.SetArgs([]string{dbPath, `{"id": 1, "impressions": 103, "active": true}`})
+	if err := appendCmd1.Execute(); err != nil {
+		t.Fatalf("append with positional primitives failed: %v", err)
+	}
+
+	// 3. Append using --row flag with number and boolean primitives
+	appendCmd2 := silenceCmd(cmd.NewAppendCmd())
+	appendCmd2.SetArgs([]string{dbPath, "--row", `{"id": 2, "impressions": 0, "active": false}`})
+	if err := appendCmd2.Execute(); err != nil {
+		t.Fatalf("append with --row primitives failed: %v", err)
+	}
+
+	// 4. Verify table contents on disk
+	data, err := os.ReadFile(dbPath)
+	if err != nil {
+		t.Fatalf("failed to read table file: %v", err)
+	}
+	content := string(data)
+	if !strings.Contains(content, "| 1 | 103 | true |") {
+		t.Errorf("expected row '| 1 | 103 | true |', got content:\n%s", content)
+	}
+	if !strings.Contains(content, "| 2 | 0 | false |") {
+		t.Errorf("expected row '| 2 | 0 | false |', got content:\n%s", content)
+	}
+}
+
+func TestUpdateCmd_JSONPrimitives(t *testing.T) {
+	tmpDir := t.TempDir()
+	dbPath := filepath.Join(tmpDir, "posts.md")
+
+	// 1. Initialize table
+	content := `| id | impressions | note |
+| --- | --- | --- |
+| 1 | 100 | initial |
+| 2 | 200 | keep |
+`
+	if err := os.WriteFile(dbPath, []byte(content), 0644); err != nil {
+		t.Fatalf("failed to write test table: %v", err)
+	}
+
+	// 2. Update with JSON primitives (number + null)
+	updateCmd := silenceCmd(cmd.NewUpdateCmd())
+	updateCmd.SetArgs([]string{dbPath, "--where", "id == 1", "--data", `{"impressions": 300, "note": null}`})
+	if err := updateCmd.Execute(); err != nil {
+		t.Fatalf("update with JSON primitives failed: %v", err)
+	}
+
+	// 3. Verify content: impressions updated to 300, note cleared to empty cell, NOT "<nil>"
+	data, err := os.ReadFile(dbPath)
+	if err != nil {
+		t.Fatalf("failed to read table file: %v", err)
+	}
+	fileStr := string(data)
+	if strings.Contains(fileStr, "<nil>") {
+		t.Errorf("table contains corrupted '<nil>' string:\n%s", fileStr)
+	}
+	if !strings.Contains(fileStr, "| 1 | 300 |  |") && !strings.Contains(fileStr, "| 1 | 300 ||") {
+		t.Errorf("expected updated row '| 1 | 300 |  |', got:\n%s", fileStr)
+	}
+}

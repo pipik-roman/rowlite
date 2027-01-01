@@ -3,6 +3,7 @@ package core_test
 import (
 	"context"
 	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -329,6 +330,37 @@ func TestParseInputData(t *testing.T) {
 	if err == nil {
 		t.Errorf("expected error on inconsistent CSV columns count")
 	}
+
+	// 6. Single JSON object with mixed primitive types (numbers, booleans, null)
+	headersExtended := []string{"id", "description", "impressions", "score", "flag", "empty"}
+	gotPrimitives, err := core.ParseInputData(core.TableConfig{Headers: headersExtended}, `{"id": 10, "description": "test", "impressions": 103, "score": 9.5, "flag": true, "empty": null}`)
+	if err != nil {
+		t.Fatalf("ParseInputData JSON primitives failed: %v", err)
+	}
+	wantPrimitives := []map[string]string{{
+		"id":          "10",
+		"description": "test",
+		"impressions": "103",
+		"score":       "9.5",
+		"flag":        "true",
+		"empty":       "",
+	}}
+	if !reflect.DeepEqual(gotPrimitives, wantPrimitives) {
+		t.Errorf("ParseInputData primitives got = %v, want %v", gotPrimitives, wantPrimitives)
+	}
+
+	// 7. JSON array with mixed primitive types
+	gotArrayPrimitives, err := core.ParseInputData(core.TableConfig{Headers: []string{"id", "reactions", "active"}}, `[{"id": 1, "reactions": 4, "active": true}, {"id": 2, "reactions": 0, "active": false}]`)
+	if err != nil {
+		t.Fatalf("ParseInputData JSON array primitives failed: %v", err)
+	}
+	wantArrayPrimitives := []map[string]string{
+		{"id": "1", "reactions": "4", "active": "true"},
+		{"id": "2", "reactions": "0", "active": "false"},
+	}
+	if !reflect.DeepEqual(gotArrayPrimitives, wantArrayPrimitives) {
+		t.Errorf("ParseInputData array primitives got = %v, want %v", gotArrayPrimitives, wantArrayPrimitives)
+	}
 }
 
 func TestZeroConfigAuditing(t *testing.T) {
@@ -564,6 +596,50 @@ func TestAppendRowCaseInsensitiveAndNormalized(t *testing.T) {
 	}
 }
 
+func TestAppendRowUnknownColumnRejection(t *testing.T) {
+	tmpFile, err := os.CreateTemp("", "rowlite_append_reject_*.md")
+	if err != nil {
+		t.Fatalf("Failed to create temp file: %v", err)
+	}
+	defer os.Remove(tmpFile.Name())
+	tmpFile.Close()
+
+	columns := []string{"Task ID", "Task Description", "Status"}
+	cfg := core.TableConfig{}
+
+	err = core.InitTable(context.Background(), tmpFile.Name(), columns, cfg)
+	if err != nil {
+		t.Fatalf("InitTable failed: %v", err)
+	}
+
+	// 1. Appending with an unknown column should fail with an informative error
+	err = core.AppendRow(context.Background(), tmpFile.Name(), map[string]string{
+		"Task ID":     "1",
+		"Description": "This key does not match Task Description exactly or normalized",
+	})
+	if err == nil {
+		t.Fatal("Expected AppendRow with unknown column to fail, but it succeeded")
+	}
+	if !strings.Contains(err.Error(), "column \"Description\" not found") {
+		t.Errorf("Expected error to mention column not found, got: %v", err)
+	}
+
+	// 2. Appending empty map should fail
+	err = core.AppendRow(context.Background(), tmpFile.Name(), map[string]string{})
+	if err == nil {
+		t.Fatal("Expected AppendRow with empty row map to fail, but it succeeded")
+	}
+
+	// 3. Verify no empty rows were inserted into the table
+	_, rows, err := core.ParseFrontmatterAndContent(context.Background(), tmpFile.Name(), core.ContentModeAll)
+	if err != nil {
+		t.Fatalf("ParseFrontmatterAndContent failed: %v", err)
+	}
+	if len(rows) != 0 {
+		t.Fatalf("Expected 0 rows in table after failed appends, got %d", len(rows))
+	}
+}
+
 func TestSortTableActionWithTrigger(t *testing.T) {
 	tmpFile, err := os.CreateTemp("", "rowlite_sort_trigger_*.md")
 	if err != nil {
@@ -636,6 +712,393 @@ func TestIsSortedBy(t *testing.T) {
 	if cfgWithRules.IsSortedBy("priority", "desc") {
 		t.Error("expected IsSortedBy('priority', 'desc') to be false (not primary sort column)")
 	}
+}
+
+func TestParseFrontmatter_RequiredColumns_InvalidColumn(t *testing.T) {
+	tmpDir := t.TempDir()
+	filePath := filepath.Join(tmpDir, "invalid_req.md")
+	content := `---
+rowlite:
+  required: [taks]
+---
+| id | task | status |
+| --- | --- | --- |
+`
+	if err := os.WriteFile(filePath, []byte(content), 0644); err != nil {
+		t.Fatalf("failed to write test file: %v", err)
+	}
+
+	_, _, err := core.ParseFrontmatterAndContent(context.Background(), filePath, core.ContentModeNone)
+	if err == nil {
+		t.Fatalf("expected error for nonexistent required column 'taks', got nil")
+	}
+	if !strings.Contains(err.Error(), "required column") || !strings.Contains(err.Error(), "task") {
+		t.Errorf("expected error mentioning required column suggestion, got: %v", err)
+	}
+}
+
+func TestAppendRowsWithOptions_RequiredConstraints(t *testing.T) {
+	tmpDir := t.TempDir()
+
+	t.Run("positive control - all required columns present", func(t *testing.T) {
+		filePath := filepath.Join(tmpDir, "table_pos.md")
+		content := `---
+rowlite:
+  required: [task, status]
+---
+| id | task | status |
+| --- | --- | --- |
+`
+		if err := os.WriteFile(filePath, []byte(content), 0644); err != nil {
+			t.Fatalf("failed to write test file: %v", err)
+		}
+
+		err := core.AppendRow(context.Background(), filePath, map[string]string{
+			"id":     "1",
+			"task":   "Write docs",
+			"status": "TODO",
+		})
+		if err != nil {
+			t.Fatalf("unexpected error appending valid row: %v", err)
+		}
+	})
+
+	t.Run("negative control - missing required column in sparse row", func(t *testing.T) {
+		filePath := filepath.Join(tmpDir, "table_missing.md")
+		content := `---
+rowlite:
+  required: [task, status]
+---
+| id | task | status |
+| --- | --- | --- |
+`
+		if err := os.WriteFile(filePath, []byte(content), 0644); err != nil {
+			t.Fatalf("failed to write test file: %v", err)
+		}
+
+		err := core.AppendRow(context.Background(), filePath, map[string]string{
+			"id":     "2",
+			"status": "TODO",
+		})
+		if err == nil {
+			t.Fatalf("expected constraint violation error for omitted required column 'task', got nil")
+		}
+		if !strings.Contains(err.Error(), "constraint violation") || !strings.Contains(err.Error(), "task") {
+			t.Errorf("expected error containing 'constraint violation' and column 'task', got: %v", err)
+		}
+	})
+
+	t.Run("negative control - explicit empty string", func(t *testing.T) {
+		filePath := filepath.Join(tmpDir, "table_empty.md")
+		content := `---
+rowlite:
+  required: [task]
+---
+| id | task | status |
+| --- | --- | --- |
+`
+		if err := os.WriteFile(filePath, []byte(content), 0644); err != nil {
+			t.Fatalf("failed to write test file: %v", err)
+		}
+
+		err := core.AppendRow(context.Background(), filePath, map[string]string{
+			"id":     "3",
+			"task":   "",
+			"status": "TODO",
+		})
+		if err == nil {
+			t.Fatalf("expected constraint violation error for empty string 'task', got nil")
+		}
+		if !strings.Contains(err.Error(), "constraint violation") {
+			t.Errorf("expected constraint violation error, got: %v", err)
+		}
+	})
+
+	t.Run("negative control - whitespace only", func(t *testing.T) {
+		filePath := filepath.Join(tmpDir, "table_whitespace.md")
+		content := `---
+rowlite:
+  required: [task]
+---
+| id | task | status |
+| --- | --- | --- |
+`
+		if err := os.WriteFile(filePath, []byte(content), 0644); err != nil {
+			t.Fatalf("failed to write test file: %v", err)
+		}
+
+		err := core.AppendRow(context.Background(), filePath, map[string]string{
+			"id":     "4",
+			"task":   "   \t  ",
+			"status": "TODO",
+		})
+		if err == nil {
+			t.Fatalf("expected constraint violation error for whitespace 'task', got nil")
+		}
+		if !strings.Contains(err.Error(), "constraint violation") {
+			t.Errorf("expected constraint violation error, got: %v", err)
+		}
+	})
+
+	t.Run("autoincrement compatibility - required auto-inc column omitted", func(t *testing.T) {
+		filePath := filepath.Join(tmpDir, "table_autoinc.md")
+		content := `---
+rowlite:
+  required: [id, task]
+  autoincrement:
+    column: id
+---
+| id | task |
+| --- | --- |
+`
+		if err := os.WriteFile(filePath, []byte(content), 0644); err != nil {
+			t.Fatalf("failed to write test file: %v", err)
+		}
+
+		err := core.AppendRow(context.Background(), filePath, map[string]string{
+			"task": "Auto task",
+		})
+		if err != nil {
+			t.Fatalf("expected auto-increment to populate required 'id', but got: %v", err)
+		}
+	})
+
+	t.Run("audit insert compatibility - required created_at omitted", func(t *testing.T) {
+		filePath := filepath.Join(tmpDir, "table_audit.md")
+		content := `---
+rowlite:
+  required: [created_at, task]
+  audit:
+    insert: "created_at"
+---
+| id | task | created_at |
+| --- | --- | --- |
+`
+		if err := os.WriteFile(filePath, []byte(content), 0644); err != nil {
+			t.Fatalf("failed to write test file: %v", err)
+		}
+
+		err := core.AppendRow(context.Background(), filePath, map[string]string{
+			"id":   "1",
+			"task": "Audit task",
+		})
+		if err != nil {
+			t.Fatalf("expected audit insert to populate required 'created_at', but got: %v", err)
+		}
+	})
+
+	t.Run("batch atomicity - whole batch aborts if one row violates constraint", func(t *testing.T) {
+		filePath := filepath.Join(tmpDir, "table_batch.md")
+		content := `---
+rowlite:
+  required: [task]
+---
+| id | task |
+| --- | --- |
+`
+		if err := os.WriteFile(filePath, []byte(content), 0644); err != nil {
+			t.Fatalf("failed to write test file: %v", err)
+		}
+
+		cfg, existingRows, err := core.ParseFrontmatterAndContent(context.Background(), filePath, core.ContentModeAuto)
+		if err != nil {
+			t.Fatalf("ParseFrontmatterAndContent failed: %v", err)
+		}
+
+		batchRows := []map[string]string{
+			{"id": "1", "task": "Row 1"},
+			{"id": "2", "task": ""},
+		}
+		err = core.AppendRowsWithOptions(context.Background(), filePath, cfg, existingRows, batchRows, "")
+		if err == nil {
+			t.Fatalf("expected batch append to fail on row 2, got nil")
+		}
+
+		// Verify zero rows were written
+		_, rowsAfter, err := core.ParseFrontmatterAndContent(context.Background(), filePath, core.ContentModeAll)
+		if err != nil {
+			t.Fatalf("ParseFrontmatterAndContent after failed batch: %v", err)
+		}
+		if len(rowsAfter) != 0 {
+			t.Errorf("expected 0 rows after aborted batch, got %d", len(rowsAfter))
+		}
+	})
+}
+
+func TestResolveJournalPath(t *testing.T) {
+	tests := []struct {
+		name          string
+		tableFilePath string
+		journalLog    string
+		want          string
+	}{
+		{
+			name:          "EmptyJournalLog",
+			tableFilePath: "table.md",
+			journalLog:    "",
+			want:          "",
+		},
+		{
+			name:          "BareFilename",
+			tableFilePath: filepath.Join("tables", "items.table.md"),
+			journalLog:    "items.log",
+			want:          filepath.Join("tables", "items.log"),
+		},
+		{
+			name:          "NestedRelativeForwardSlash",
+			tableFilePath: filepath.Join("data", "table.md"),
+			journalLog:    "_journal/table.log",
+			want:          filepath.Join("data", "_journal", "table.log"),
+		},
+		{
+			name:          "RelativeWithParentTraversal",
+			tableFilePath: filepath.Join("data", "nested", "table.md"),
+			journalLog:    "../logs/audit.log",
+			want:          filepath.Join("data", "logs", "audit.log"),
+		},
+		{
+			name:          "TableInCurrentDir",
+			tableFilePath: "table.md",
+			journalLog:    "_journal/table.log",
+			want:          filepath.Join("_journal", "table.log"),
+		},
+		{
+			name:          "SlashNormalization",
+			tableFilePath: filepath.Join("data", "nested", "table.md"),
+			journalLog:    "_journal/sub/audit.log",
+			want:          filepath.Join("data", "nested", "_journal", "sub", "audit.log"),
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got := core.ResolveJournalPath(tc.tableFilePath, tc.journalLog)
+			if got != tc.want {
+				t.Errorf("ResolveJournalPath(%q, %q) = %q, want %q", tc.tableFilePath, tc.journalLog, got, tc.want)
+			}
+		})
+	}
+
+	// OS-specific absolute path tests
+	if filepath.Separator == '\\' {
+		t.Run("AbsoluteWindowsPath", func(t *testing.T) {
+			table := `C:\data\table.md`
+			log := `C:\audit\log.txt`
+			got := core.ResolveJournalPath(table, log)
+			want := `C:\audit\log.txt`
+			if got != want {
+				t.Errorf("got %q, want %q", got, want)
+			}
+		})
+	} else {
+		t.Run("AbsoluteUnixPath", func(t *testing.T) {
+			table := "/data/table.md"
+			log := "/var/log/audit.log"
+			got := core.ResolveJournalPath(table, log)
+			want := "/var/log/audit.log"
+			if got != want {
+				t.Errorf("got %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+func TestWriteJournalRecord_LazyDirectoryCreation(t *testing.T) {
+	tmpDir := t.TempDir()
+	journalPath := filepath.Join(tmpDir, "logs", "nested", "journal.log")
+
+	// Ensure directory does not exist initially
+	if _, err := os.Stat(filepath.Dir(journalPath)); !os.IsNotExist(err) {
+		t.Fatalf("expected dir to not exist initially")
+	}
+
+	err := core.WriteJournalRecord(context.Background(), journalPath, "APPEND", "1", map[string]string{"id": "1", "name": "Alice"})
+	if err != nil {
+		t.Fatalf("WriteJournalRecord failed: %v", err)
+	}
+
+	data, err := os.ReadFile(journalPath)
+	if err != nil {
+		t.Fatalf("failed to read journal file: %v", err)
+	}
+	content := string(data)
+	if !strings.Contains(content, "| timestamp | operation | row_key | details |") {
+		t.Errorf("journal header missing: %s", content)
+	}
+	if !strings.Contains(content, "| APPEND | 1 |") {
+		t.Errorf("journal record missing: %s", content)
+	}
+}
+
+func TestResolveColumn_ActionableError(t *testing.T) {
+	headers := []string{"Task ID", "Category Name", "Priority Level"}
+
+	t.Run("single match remediation with actionable syntax and suggestion", func(t *testing.T) {
+		idx, name, err := core.ResolveColumn(headers, "Category")
+		if err == nil {
+			t.Fatalf("expected error for non-canonical column 'Category', got idx=%d, name=%q", idx, name)
+		}
+		errMsg := err.Error()
+
+		// 1. Must contain "Did you mean"
+		if !strings.Contains(errMsg, `column "Category" not found. Did you mean "Category Name"?`) {
+			t.Errorf("expected error to contain Did you mean suggestion, got: %q", errMsg)
+		}
+
+		// 2. Must contain explicit actionable remediation command/hint
+		if !strings.Contains(errMsg, "Use exact column name: Category Name") {
+			t.Errorf("expected error to contain 'Use exact column name: Category Name', got: %q", errMsg)
+		}
+
+		// 3. Must contain available columns
+		if !strings.Contains(errMsg, "Available columns: [Task ID, Category Name, Priority Level]") {
+			t.Errorf("expected error to list available columns, got: %q", errMsg)
+		}
+	})
+
+	t.Run("multi-candidate tie formatting", func(t *testing.T) {
+		tieHeaders := []string{"Category Name", "Category Code", "Status"}
+		_, _, err := core.ResolveColumn(tieHeaders, "Category")
+		if err == nil {
+			t.Fatalf("expected error for ambiguous 'Category', got nil")
+		}
+		errMsg := err.Error()
+		expectedTie := `column "Category" not found. Did you mean "Category Name" or "Category Code"?`
+		if !strings.Contains(errMsg, expectedTie) {
+			t.Errorf("expected multi-candidate tie error %q, got: %q", expectedTie, errMsg)
+		}
+	})
+
+	t.Run("negative control - completely unknown column omits Did you mean and remediation", func(t *testing.T) {
+		_, _, err := core.ResolveColumn(headers, "xyz_unknown")
+		if err == nil {
+			t.Fatalf("expected error for 'xyz_unknown', got nil")
+		}
+		errMsg := err.Error()
+		if strings.Contains(errMsg, "Did you mean") {
+			t.Errorf("unexpected 'Did you mean' for disjoint query: %q", errMsg)
+		}
+		if strings.Contains(errMsg, "Use exact column name:") {
+			t.Errorf("unexpected 'Use exact column name:' for disjoint query: %q", errMsg)
+		}
+		if !strings.Contains(errMsg, "Available columns: [Task ID, Category Name, Priority Level]") {
+			t.Errorf("expected error to list available columns, got: %q", errMsg)
+		}
+	})
+
+	t.Run("backward compatibility - typo suggestion formatting", func(t *testing.T) {
+		_, _, err := core.ResolveColumn(headers, "categoryy")
+		if err == nil {
+			t.Fatalf("expected error for 'categoryy', got nil")
+		}
+		errMsg := err.Error()
+		if !strings.Contains(errMsg, `column "categoryy" not found. Did you mean "Category Name"?`) {
+			t.Errorf("expected typo suggestion for 'categoryy', got: %q", errMsg)
+		}
+		if !strings.Contains(errMsg, "Use exact column name: Category Name") {
+			t.Errorf("expected actionable remediation hint, got: %q", errMsg)
+		}
+	})
 }
 
 func TestCompiledFilters_SelectRowsAndStream(t *testing.T) {

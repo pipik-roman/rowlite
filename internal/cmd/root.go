@@ -1,6 +1,9 @@
 package cmd
 
 import (
+	"fmt"
+	"strconv"
+
 	"github.com/spf13/cobra"
 	"github.com/pipik-roman/rowlite/internal/core"
 )
@@ -63,4 +66,41 @@ func isVerboseOrDebug(cmd *cobra.Command) bool {
 		return true
 	}
 	return false
+}
+
+func isNumeric(s string) bool {
+	_, err := strconv.Atoi(s)
+	return err == nil
+}
+
+func validateHeadTailSyntax(cmd *cobra.Command, args []string) error {
+	headChanged := cmd.Flags().Changed("head")
+	tailChanged := cmd.Flags().Changed("tail")
+	if !headChanged && !tailChanged {
+		return nil
+	}
+	for _, arg := range args {
+		if isNumeric(arg) {
+			if headChanged && !tailChanged {
+				return fmt.Errorf("flag '--head' with default count requires '=' syntax for custom values (e.g. '--head=%s' or '-H=%s'); space-separated counts are not supported", arg, arg)
+			}
+			if tailChanged && !headChanged {
+				return fmt.Errorf("flag '--tail' with default count requires '=' syntax for custom values (e.g. '--tail=%s' or '-T=%s'); space-separated counts are not supported", arg, arg)
+			}
+			return fmt.Errorf("flag '--head'/'--tail' with default count requires '=' syntax for custom values (e.g. '--head=%s' or '--tail=%s'); space-separated counts are not supported", arg, arg)
+		}
+	}
+	return nil
+}
+
+func wrapArgsWithHeadTailGuard(inner cobra.PositionalArgs) cobra.PositionalArgs {
+	return func(cmd *cobra.Command, args []string) error {
+		if err := validateHeadTailSyntax(cmd, args); err != nil {
+			return err
+		}
+		if inner != nil {
+			return inner(cmd, args)
+		}
+		return nil
+	}
 }

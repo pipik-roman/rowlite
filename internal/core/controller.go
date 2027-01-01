@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strconv"
@@ -76,6 +77,7 @@ func parseAutoIncrementString(s string) (string, int) {
 // RowliteConfig represents configurations nested under rowlite: namespace
 type RowliteConfig struct {
 	Unique        []string            `yaml:"unique,flow"`
+	Required      []string            `yaml:"required,flow,omitempty"`
 	Sort          string              `yaml:"sort,omitempty"`
 	Audit         AuditConfig         `yaml:"audit,omitempty"`
 	JournalLog    string              `yaml:"journal_log,omitempty"`
@@ -97,10 +99,12 @@ type TableConfig struct {
 	Headers          []string
 	Alignments       []string
 	UniqueIndices    []int
+	RequiredIndices  []int
 	AuditIndices     []int
 	SortRules        []SortRule
 	JournalLog       string
 	Unique           []string
+	Required         []string
 	Sort             string
 	Audit            AuditConfig
 	AutoIncrement    AutoIncrementConfig
@@ -171,6 +175,16 @@ type Filter struct {
 	Value    string
 }
 
+// BoundFilter holds a pre-resolved column index and pre-compiled regex/case predicates for efficient row evaluation.
+type BoundFilter struct {
+	ColIdx        int
+	CanonicalName string
+	Operator      string
+	Value         string
+	ValueLower    string
+	Regex         *regexp.Regexp
+}
+
 // ParseFilter parses a WHERE condition like "priority==high"
 func ParseFilter(expr string) (Filter, error) {
 	var col, op, val string
@@ -215,140 +229,116 @@ func ParseFilters(whereClauses []string) ([]Filter, error) {
 	return filters, nil
 }
 
-// EvaluateFilter checks if a row cell matches the filter
-func EvaluateFilter(headers []string, row []string, filter Filter) (bool, error) {
-	colIdx, _, err := ResolveColumn(headers, filter.Column)
-	if err != nil {
-		return false, err
-	}
-	if colIdx >= len(row) {
-		return false, nil
-	}
-
-	cellValue := row[colIdx]
-	switch filter.Operator {
-	case "==":
-		return cellValue == filter.Value, nil
-	case "!=":
-		return cellValue != filter.Value, nil
-	case "like":
-		return strings.Contains(strings.ToLower(cellValue), strings.ToLower(filter.Value)), nil
-	case "regex":
-		re, err := regexp.Compile(filter.Value)
-		if err != nil {
-			return false, fmt.Errorf("invalid regex %q: %w", filter.Value, err)
-		}
-		return re.MatchString(cellValue), nil
-	default:
-		return false, fmt.Errorf("unknown operator %q", filter.Operator)
-	}
-}
-
-// MatchesRow evaluates whether a single row satisfies all provided filters (AND logic).
-func MatchesRow(headers []string, row []string, filters []Filter) (bool, error) {
-	for _, flt := range filters {
-		m, err := EvaluateFilter(headers, row, flt)
-		if err != nil {
-			return false, err
-		}
-		if !m {
-			return false, nil
-		}
-	}
-	return true, nil
-}
-
-// compiledFilter stores pre-resolved filter metadata for repeated evaluation across table rows.
-type compiledFilter struct {
-	colIdx     int
-	operator   string
-	value      string
-	lowerValue string
-	re         *regexp.Regexp
-}
-
-// compileFilters resolves columns, lowercases like values, compiles regexes, and validates operators once per scan.
-func compileFilters(headers []string, filters []Filter) ([]compiledFilter, error) {
+// CompileFilters pre-resolves column indices, validates operators, and pre-compiles regex patterns.
+// It fails fast if any column name is invalid or if a regex pattern fails to compile.
+func CompileFilters(headers []string, filters []Filter) ([]BoundFilter, error) {
 	if len(filters) == 0 {
 		return nil, nil
 	}
-
-	compiled := make([]compiledFilter, 0, len(filters))
-	for _, flt := range filters {
-		colIdx, _, err := ResolveColumn(headers, flt.Column)
+	bound := make([]BoundFilter, 0, len(filters))
+	for _, f := range filters {
+		colIdx, canonicalName, err := ResolveColumn(headers, f.Column)
 		if err != nil {
 			return nil, err
 		}
-
-		cf := compiledFilter{
-			colIdx:   colIdx,
-			operator: flt.Operator,
-			value:    flt.Value,
+		bf := BoundFilter{
+			ColIdx:        colIdx,
+			CanonicalName: canonicalName,
+			Operator:      f.Operator,
+			Value:         f.Value,
 		}
-
-		switch flt.Operator {
+		switch f.Operator {
 		case "==", "!=":
+			// No pre-computation needed
 		case "like":
-			cf.lowerValue = strings.ToLower(flt.Value)
+			bf.ValueLower = strings.ToLower(f.Value)
 		case "regex":
-			re, err := regexp.Compile(flt.Value)
+			re, err := regexp.Compile(f.Value)
 			if err != nil {
-				return nil, fmt.Errorf("invalid regex %q: %w", flt.Value, err)
+				return nil, fmt.Errorf("invalid regex %q: %w", f.Value, err)
 			}
-			cf.re = re
+			bf.Regex = re
 		default:
-			return nil, fmt.Errorf("unknown operator %q", flt.Operator)
+			return nil, fmt.Errorf("unknown operator %q", f.Operator)
 		}
-
-		compiled = append(compiled, cf)
+		bound = append(bound, bf)
 	}
-
-	return compiled, nil
+	return bound, nil
 }
 
-// matchesCompiledRow evaluates whether a single row satisfies all precompiled filters (AND logic).
-func matchesCompiledRow(row []string, compiled []compiledFilter) bool {
-	for i := range compiled {
-		cf := &compiled[i]
-		if cf.colIdx < 0 || cf.colIdx >= len(row) {
+// EvaluateBoundFilter checks if a row cell matches a pre-bound filter in O(1) without heap allocations.
+func EvaluateBoundFilter(row []string, bf *BoundFilter) bool {
+	if bf.ColIdx >= len(row) {
+		return false
+	}
+	cellValue := row[bf.ColIdx]
+	switch bf.Operator {
+	case "==":
+		return cellValue == bf.Value
+	case "!=":
+		return cellValue != bf.Value
+	case "like":
+		return strings.Contains(strings.ToLower(cellValue), bf.ValueLower)
+	case "regex":
+		if bf.Regex == nil {
 			return false
 		}
+		return bf.Regex.MatchString(cellValue)
+	default:
+		return false
+	}
+}
 
-		cellValue := row[cf.colIdx]
-		switch cf.operator {
-		case "==":
-			if cellValue != cf.value {
-				return false
-			}
-		case "!=":
-			if cellValue == cf.value {
-				return false
-			}
-		case "like":
-			if !strings.Contains(strings.ToLower(cellValue), cf.lowerValue) {
-				return false
-			}
-		case "regex":
-			if !cf.re.MatchString(cellValue) {
-				return false
-			}
-		default:
+// MatchesRowBound evaluates whether a row satisfies all pre-compiled filters (AND logic).
+func MatchesRowBound(row []string, filters []BoundFilter) bool {
+	for i := range filters {
+		if !EvaluateBoundFilter(row, &filters[i]) {
 			return false
 		}
 	}
 	return true
 }
 
+// EvaluateFilter checks if a row cell matches the filter.
+func EvaluateFilter(headers []string, row []string, filter Filter) (bool, error) {
+	bound, err := CompileFilters(headers, []Filter{filter})
+	if err != nil {
+		return false, err
+	}
+	return EvaluateBoundFilter(row, &bound[0]), nil
+}
+
+// MatchesRow evaluates whether a single row satisfies all provided filters (AND logic).
+func MatchesRow(headers []string, row []string, filters []Filter) (bool, error) {
+	if len(filters) == 0 {
+		return true, nil
+	}
+	bound, err := CompileFilters(headers, filters)
+	if err != nil {
+		return false, err
+	}
+	return MatchesRowBound(row, bound), nil
+}
+
 // SelectRows scans rows and returns all rows that match the filters along with their 0-based table indices.
 func SelectRows(headers []string, rows [][]string, filters []Filter) (MatchedRows, error) {
-	compiled, err := compileFilters(headers, filters)
+	if len(filters) == 0 {
+		matches := make(MatchedRows, len(rows))
+		for i, row := range rows {
+			matches[i] = MatchedRow{
+				Index: i,
+				Row:   row,
+			}
+		}
+		return matches, nil
+	}
+	bound, err := CompileFilters(headers, filters)
 	if err != nil {
 		return nil, err
 	}
-
 	var matches MatchedRows
 	for i, row := range rows {
-		if matchesCompiledRow(row, compiled) {
+		if MatchesRowBound(row, bound) {
 			matches = append(matches, MatchedRow{
 				Index: i,
 				Row:   row,
@@ -469,12 +459,31 @@ func ParseFrontmatterAndContent(ctx context.Context, filePath string, mode Conte
 		Alignments:    alignments,
 		JournalLog:    raw.Rowlite.JournalLog,
 		Unique:        raw.Rowlite.Unique,
+		Required:      raw.Rowlite.Required,
 		Sort:          raw.Rowlite.Sort,
 		Audit:         raw.Rowlite.Audit,
 		AutoIncrement: raw.Rowlite.AutoIncrement,
 	}
 	if cfg.AutoIncrement.Column != "" && cfg.AutoIncrement.Step <= 0 {
 		cfg.AutoIncrement.Step = 1
+	}
+
+	// Resolve derived Required column indices
+	for _, r := range cfg.Required {
+		colIdx, _, err := ResolveColumn(headers, r)
+		if err != nil {
+			return TableConfig{}, nil, fmt.Errorf("required column %w", err)
+		}
+		found := false
+		for _, existing := range cfg.RequiredIndices {
+			if existing == colIdx {
+				found = true
+				break
+			}
+		}
+		if !found {
+			cfg.RequiredIndices = append(cfg.RequiredIndices, colIdx)
+		}
 	}
 
 	// Resolve derived Sort fields
@@ -626,7 +635,7 @@ func ParseFrontmatterAndContent(ctx context.Context, filePath string, mode Conte
 
 // SerializeConfig formats frontmatter config as valid YAML frontmatter under rowlite: root
 func SerializeConfig(cfg TableConfig) string {
-	if len(cfg.Unique) == 0 && cfg.Sort == "" && cfg.Audit.Insert == "" && cfg.Audit.Edit == "" && cfg.JournalLog == "" && cfg.AutoIncrement.Column == "" {
+	if len(cfg.Unique) == 0 && len(cfg.Required) == 0 && cfg.Sort == "" && cfg.Audit.Insert == "" && cfg.Audit.Edit == "" && cfg.JournalLog == "" && cfg.AutoIncrement.Column == "" {
 		return ""
 	}
 	var sb strings.Builder
@@ -639,6 +648,20 @@ func SerializeConfig(cfg TableConfig) string {
 				sb.WriteString(", ")
 			}
 			sb.WriteString(u)
+		}
+		sb.WriteString("]\n")
+	}
+	if len(cfg.Required) > 0 {
+		sb.WriteString("  required: [")
+		for i, r := range cfg.Required {
+			if i > 0 {
+				sb.WriteString(", ")
+			}
+			if strings.ContainsAny(r, " ,:[]{}#&*!|>'\"%@`") {
+				sb.WriteString(strconv.Quote(r))
+			} else {
+				sb.WriteString(r)
+			}
 		}
 		sb.WriteString("]\n")
 	}
@@ -842,8 +865,31 @@ func migrateJournalIfNeeded(journalPath string) error {
 	return nil
 }
 
+// ResolveJournalPath computes the target filesystem path for a journal log file.
+// If journalLog is empty, it returns "".
+// If journalLog is absolute, it returns the cleaned absolute path.
+// If journalLog is relative, it resolves it relative to the directory containing tableFilePath.
+func ResolveJournalPath(tableFilePath, journalLog string) string {
+	if journalLog == "" {
+		return ""
+	}
+	cleaned := filepath.FromSlash(journalLog)
+	if filepath.IsAbs(cleaned) {
+		return filepath.Clean(cleaned)
+	}
+	baseDir := filepath.Dir(tableFilePath)
+	return filepath.Clean(filepath.Join(baseDir, cleaned))
+}
+
 // WriteJournalRecord logs operation details into an append-only journal file with 4 columns
 func WriteJournalRecord(ctx context.Context, journalPath string, op string, rowKey string, payload map[string]string) error {
+	dir := filepath.Dir(journalPath)
+	if dir != "" && dir != "." {
+		if err := os.MkdirAll(dir, 0755); err != nil {
+			return fmt.Errorf("failed to create journal directory %q: %w", dir, err)
+		}
+	}
+
 	_ = migrateJournalIfNeeded(journalPath)
 
 	timestamp := time.Now().Format(timestampFormat)
@@ -941,6 +987,13 @@ func InitTable(ctx context.Context, filePath string, columns []string, cfg Table
 		_, _, err := ResolveColumn(columns, u)
 		if err != nil {
 			return fmt.Errorf("unique column %w", err)
+		}
+	}
+
+	for _, r := range cfg.Required {
+		_, _, err := ResolveColumn(columns, r)
+		if err != nil {
+			return fmt.Errorf("required column %w", err)
 		}
 	}
 
@@ -1043,17 +1096,15 @@ func InitTable(ctx context.Context, filePath string, columns []string, cfg Table
 		}
 	}
 
-	_, err = writer.WriteString(FormatGFMLine(finalColumns))
-	if err == nil {
-		_, err = writer.WriteString("\n")
+	if err = WriteGFMLine(writer, finalColumns); err == nil {
+		err = writer.WriteByte('\n')
 	}
 	if err != nil {
 		return err
 	}
 
-	_, err = writer.WriteString(FormatGFMLine(alignments))
-	if err == nil {
-		_, err = writer.WriteString("\n")
+	if err = WriteGFMLine(writer, alignments); err == nil {
+		err = writer.WriteByte('\n')
 	}
 	if err != nil {
 		return err
@@ -1084,9 +1135,8 @@ func InitTable(ctx context.Context, filePath string, columns []string, cfg Table
 	}
 
 	for _, row := range mappedRows {
-		_, err = writer.WriteString(FormatGFMLine(row))
-		if err == nil {
-			_, err = writer.WriteString("\n")
+		if err = WriteGFMLine(writer, row); err == nil {
+			err = writer.WriteByte('\n')
 		}
 		if err != nil {
 			return err
@@ -1124,24 +1174,10 @@ func ParseInputData(cfg TableConfig, input string) ([]map[string]string, error) 
 		}
 	}
 
-	// Check if JSON object
-	if strings.HasPrefix(trimmed, "{") && strings.HasSuffix(trimmed, "}") {
-		var row map[string]string
-		err := json.Unmarshal([]byte(trimmed), &row)
-		if err != nil {
-			return nil, fmt.Errorf("invalid row JSON: %w", err)
-		}
-		return []map[string]string{row}, nil
-	}
-
-	// Check if JSON array
-	if strings.HasPrefix(trimmed, "[") && strings.HasSuffix(trimmed, "]") {
-		var rows []map[string]string
-		err := json.Unmarshal([]byte(trimmed), &rows)
-		if err != nil {
-			return nil, fmt.Errorf("invalid rows JSON array: %w", err)
-		}
-		return rows, nil
+	// Check if JSON object or array
+	if (strings.HasPrefix(trimmed, "{") && strings.HasSuffix(trimmed, "}")) ||
+		(strings.HasPrefix(trimmed, "[") && strings.HasSuffix(trimmed, "]")) {
+		return ParseJSONRows(trimmed)
 	}
 
 	// Treat as CSV
@@ -1242,15 +1278,18 @@ func AppendRowsWithOptions(
 	var validatedRows [][]string
 	var resolvedRows []map[string]string
 	for _, rowMap := range newRows {
+		if len(rowMap) == 0 {
+			return fmt.Errorf("append error: row data is empty")
+		}
+
 		// Map keys in rowMap (user inputs) to exact GFM headers using case-insensitive/normalized lookup
 		resolvedMap := make(map[string]string)
 		for k, v := range rowMap {
 			_, resolvedName, err := ResolveColumn(cfg.Headers, k)
-			if err == nil {
-				resolvedMap[resolvedName] = v
-			} else {
-				resolvedMap[k] = v
+			if err != nil {
+				return fmt.Errorf("append error: %w", err)
 			}
+			resolvedMap[resolvedName] = v
 		}
 
 		// Fill auto-increment column if empty or update currentMax if explicit value is passed
@@ -1281,6 +1320,13 @@ func AppendRowsWithOptions(
 		rowCells := make([]string, len(cfg.Headers))
 		for i, h := range cfg.Headers {
 			rowCells[i] = resolvedMap[h]
+		}
+
+		// Enforce required column constraints
+		for _, reqIdx := range cfg.RequiredIndices {
+			if reqIdx < len(rowCells) && strings.TrimSpace(rowCells[reqIdx]) == "" {
+				return fmt.Errorf("constraint violation: column %q is required and cannot be empty", cfg.Headers[reqIdx])
+			}
 		}
 
 		// Perform uniqueness checks
@@ -1406,22 +1452,7 @@ func CountWithOptions(ctx context.Context, filePath string, where []string, posO
 		return 0, err
 	}
 
-	// Optimize: if no filters and no positional constraints, fast-path row count without row parsing
-	if len(filters) == 0 && posOpts.IsZero() {
-		cfg, _, err := ParseFrontmatterAndContent(ctx, filePath, ContentModeNone)
-		if err != nil {
-			return 0, err
-		}
-		return cfg.RowCount, nil
-	}
-
-	// Stream with early termination pushdown
-	_, matches, err := ScanAndSelect(ctx, filePath, filters, posOpts)
-	if err != nil {
-		return 0, err
-	}
-
-	return len(matches), nil
+	return countTableRows(ctx, filePath, filters, posOpts)
 }
 
 // Count returns the number of matching rows in the table
@@ -1443,15 +1474,16 @@ func Normalize(s string) string {
 // ResolveColumn finds the zero-based index of a column by name.
 // It tries: 1. Exact Match, 2. Case-Insensitive Match, 3. Normalized Match.
 func ResolveColumn(headers []string, target string) (int, string, error) {
+	trimmed := strings.TrimSpace(target)
 	// 1. Exact Match
 	for i, h := range headers {
-		if h == target {
+		if h == target || h == trimmed {
 			return i, h, nil
 		}
 	}
 
 	// 2. Case-Insensitive Match
-	targetLower := strings.ToLower(target)
+	targetLower := strings.ToLower(trimmed)
 	for i, h := range headers {
 		if strings.ToLower(h) == targetLower {
 			return i, h, nil
@@ -1469,9 +1501,18 @@ func ResolveColumn(headers []string, target string) (int, string, error) {
 	// 4. Failed: Return error with fuzzy suggestions and available columns
 	suggestion := getFuzzySuggestion(headers, target)
 	if suggestion != "" {
+		if strings.HasPrefix(suggestion, `"`) && strings.Contains(suggestion, `" or `) {
+			return -1, "", fmt.Errorf(
+				"column %q not found. Did you mean %s?\nAvailable columns: [%s]",
+				target,
+				suggestion,
+				strings.Join(headers, ", "),
+			)
+		}
 		return -1, "", fmt.Errorf(
-			"column %q not found. Did you mean %q?\nAvailable columns: [%s]",
+			"column %q not found. Did you mean %q?\nUse exact column name: %s\nAvailable columns: [%s]",
 			target,
+			suggestion,
 			suggestion,
 			strings.Join(headers, ", "),
 		)
@@ -1485,18 +1526,102 @@ func ResolveColumn(headers []string, target string) (int, string, error) {
 }
 
 func getFuzzySuggestion(headers []string, target string) string {
-	targetLower := strings.ToLower(target)
-	bestDist := 3 // max edit distance threshold
-	var bestMatch string
+	trimmed := strings.TrimSpace(target)
+	targetLower := strings.ToLower(trimmed)
+	if targetLower == "" {
+		return ""
+	}
+
+	// 1. Check for discrete word-token matches
+	var tokenMatches []string
 	for _, h := range headers {
 		hLower := strings.ToLower(h)
-		dist := levenshtein(targetLower, hLower)
-		if dist < bestDist {
-			bestDist = dist
-			bestMatch = h
+		tokens := strings.FieldsFunc(hLower, func(r rune) bool {
+			return r == ' ' || r == '_' || r == '-'
+		})
+		for _, tok := range tokens {
+			if tok == targetLower {
+				tokenMatches = append(tokenMatches, h)
+				break
+			}
 		}
 	}
-	return bestMatch
+	if len(tokenMatches) == 1 {
+		return tokenMatches[0]
+	} else if len(tokenMatches) > 1 {
+		return formatMultipleSuggestions(tokenMatches)
+	}
+
+	// 2. Substring containment check if target is at least 3 chars
+	if len(targetLower) >= 3 {
+		var subMatches []string
+		for _, h := range headers {
+			if strings.Contains(strings.ToLower(h), targetLower) {
+				subMatches = append(subMatches, h)
+			}
+		}
+		if len(subMatches) == 1 {
+			return subMatches[0]
+		} else if len(subMatches) > 1 {
+			return formatMultipleSuggestions(subMatches)
+		}
+	}
+
+	// 3. Dynamic Levenshtein distance scaling: threshold = max(2, len/3)
+	threshold := len(trimmed) / 3
+	if threshold < 2 {
+		threshold = 2
+	}
+	bestDist := threshold + 1
+	var bestMatches []string
+
+	for _, h := range headers {
+		hLower := strings.ToLower(h)
+		minDist := levenshtein(targetLower, hLower)
+
+		tokens := strings.FieldsFunc(hLower, func(r rune) bool {
+			return r == ' ' || r == '_' || r == '-'
+		})
+		for _, tok := range tokens {
+			d := levenshtein(targetLower, tok)
+			if d < minDist {
+				minDist = d
+			}
+		}
+
+		if minDist <= threshold {
+			if minDist < bestDist {
+				bestDist = minDist
+				bestMatches = []string{h}
+			} else if minDist == bestDist {
+				bestMatches = append(bestMatches, h)
+			}
+		}
+	}
+
+	if len(bestMatches) == 1 {
+		return bestMatches[0]
+	} else if len(bestMatches) > 1 {
+		return formatMultipleSuggestions(bestMatches)
+	}
+	return ""
+}
+
+func formatMultipleSuggestions(matches []string) string {
+	if len(matches) == 0 {
+		return ""
+	}
+	if len(matches) == 1 {
+		return fmt.Sprintf("%q", matches[0])
+	}
+	quoted := make([]string, len(matches))
+	for i, m := range matches {
+		quoted[i] = fmt.Sprintf("%q", m)
+	}
+	if len(quoted) == 2 {
+		return fmt.Sprintf("%s or %s", quoted[0], quoted[1])
+	}
+	return strings.Join(quoted[:len(quoted)-1], ", ") + " or " + quoted[len(quoted)-1]
 }
 
 func levenshtein(s, t string) int {

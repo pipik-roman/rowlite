@@ -20,7 +20,7 @@ func NewCountCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "count <file>",
 		Short: "Count matching rows from table",
-		Args:  cobra.ExactArgs(1),
+		Args:  wrapArgsWithHeadTailGuard(cobra.ExactArgs(1)),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			filePath := args[0]
 
@@ -56,6 +56,9 @@ func NewCountCmd() *cobra.Command {
 	cmd.Flags().StringVarP(&indexFlag, "index", "i", "", "Target 0-based logical row index, list (0,2,4), range (2..10, 2:10), or stepped slice (0..20..2)")
 	cmd.Flags().IntVar(&offsetFlag, "offset", 0, "Zero-based row offset for pagination")
 	cmd.Flags().IntVarP(&limitFlag, "limit", "l", 0, "Maximum count limit")
+
+	cmd.Flags().Lookup("head").NoOptDefVal = "10"
+	cmd.Flags().Lookup("tail").NoOptDefVal = "10"
 
 	return cmd
 }

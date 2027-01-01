@@ -2,24 +2,74 @@ name: CI
 
 on:
   push:
-    branches: [ main ]
+    branches: [ main, develop ]
   pull_request:
-    branches: [ main ]
+    branches: [ main, develop ]
 
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
-  test:
+  lint-and-test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version: '1.26.x'
           check-latest: true
           cache: true
-      - name: Run Tests
-        run: go test -v ./...
-      - name: Vulnerability Check
-        run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...
+      - name: Check formatting (changed Go files)
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PUSH_BEFORE_SHA: ${{ github.event.before }}
+        run: |
+          if [ "${EVENT_NAME}" = "pull_request" ]; then
+            BASE_SHA="${PR_BASE_SHA}"
+          else
+            BASE_SHA="${PUSH_BEFORE_SHA}"
+          fi
+          if [ -z "${BASE_SHA}" ] || [ "${BASE_SHA}" = "0000000000000000000000000000000000000000" ] || ! git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null; then
+            echo "Skipping diff-scoped gofmt check (no reachable base commit)."
+            exit 0
+          fi
+          UNFORMATTED="$(git diff --name-only -z --diff-filter=ACMR "${BASE_SHA}" HEAD -- '*.go' | xargs -0 -r gofmt -l)"
+          if [ -n "${UNFORMATTED}" ]; then
+            echo "Unformatted Go files:"
+            echo "${UNFORMATTED}"
+            exit 1
+          fi
+      - name: Verify modules
+        run: go mod verify
+      - name: Vet
+        run: go vet ./...
+      - name: Build binary
+        env:
+          CGO_ENABLED: '0'
+        run: go build -o /dev/null ./cmd/rowlite
+      - name: Test with race detector
+        run: go test -race -count=1 ./...
+      - name: Vulnerability check
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
+
+  test-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version: '1.26.x'
+          check-latest: true
+          cache: true
+      - name: Test on Windows
+        run: go test -count=1 ./...

@@ -2,7 +2,6 @@ package core
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
@@ -64,21 +63,7 @@ func ParseUpdateData(input string) (map[string]string, error) {
 
 	// Try JSON object: {"status":"active", "priority":"high"}
 	if strings.HasPrefix(trimmed, "{") && strings.HasSuffix(trimmed, "}") {
-		var assignments map[string]string
-		err := json.Unmarshal([]byte(trimmed), &assignments)
-		if err != nil {
-			// Try map[string]any for numeric/boolean values
-			var anyMap map[string]any
-			if anyErr := json.Unmarshal([]byte(trimmed), &anyMap); anyErr == nil {
-				assignments = make(map[string]string, len(anyMap))
-				for k, v := range anyMap {
-					assignments[k] = fmt.Sprint(v)
-				}
-				return assignments, nil
-			}
-			return nil, fmt.Errorf("invalid update JSON object: %w", err)
-		}
-		return assignments, nil
+		return ParseJSONRow(trimmed)
 	}
 
 	// Fallback to comma/equals parsing
@@ -110,6 +95,18 @@ func ApplyRowUpdate(
 		}
 		newRow[colIdx] = newVal
 		mutatedMap[canonicalName] = newVal
+	}
+
+	// Defense-in-depth: check required constraints on modified columns
+	for _, reqIdx := range cfg.RequiredIndices {
+		if reqIdx < len(headers) {
+			reqCol := headers[reqIdx]
+			if newVal, ok := mutatedMap[reqCol]; ok {
+				if strings.TrimSpace(newVal) == "" {
+					return nil, nil, fmt.Errorf("constraint violation: column %q is required and cannot be set to empty", reqCol)
+				}
+			}
+		}
 	}
 
 	// Auto-stamp edit audit columns if not explicitly overridden
@@ -145,6 +142,10 @@ func UpdateWithOptions(
 		return 0, fmt.Errorf("no column assignments specified for update")
 	}
 
+	if err := posOpts.Validate(); err != nil {
+		return 0, err
+	}
+
 	// Step 1: Precondition check (Optimistic Concurrency Control)
 	if ifMatch != "" {
 		currentETag, err := ComputeFileETag(filePath)
@@ -174,6 +175,18 @@ func UpdateWithOptions(
 			return 0, err
 		}
 		resolvedUpdates[canonicalName] = v
+	}
+
+	// Step 3b: Fast-path constraint violation check for required columns
+	for _, reqIdx := range cfg.RequiredIndices {
+		if reqIdx < len(headers) {
+			reqCol := headers[reqIdx]
+			if newVal, ok := resolvedUpdates[reqCol]; ok {
+				if strings.TrimSpace(newVal) == "" {
+					return 0, fmt.Errorf("constraint violation: column %q is required and cannot be set to empty", reqCol)
+				}
+			}
+		}
 	}
 
 	// Step 4: Parse WHERE filters
@@ -334,8 +347,11 @@ func inMemoryUpdateAndSort(
 
 	// Commit journal records
 	if cfgAll.JournalLog != "" {
+		journalPath := ResolveJournalPath(filePath, cfgAll.JournalLog)
 		for _, je := range journalEntries {
-			_ = WriteJournalRecord(ctx, cfgAll.JournalLog, "UPDATE", je.rowKey, je.payload)
+			if err := WriteJournalRecord(ctx, journalPath, "UPDATE", je.rowKey, je.payload); err != nil {
+				return len(matched), fmt.Errorf("table updated successfully but journal logging failed: %w", err)
+			}
 		}
 	}
 
@@ -356,12 +372,13 @@ func streamUpdateWorkfile(
 	seenBatchKeys := make(map[string]bool)
 	seenUntouchedKeys := make(map[string]bool)
 
+	boundFilters, err := CompileFilters(cfg.Headers, filters)
+	if err != nil {
+		return 0, err
+	}
+
 	// Single-Pass execution for forward queries (StrategyEarlyExit, StrategyAll)
 	if (plan.Strategy == StrategyEarlyExit || plan.Strategy == StrategyAll) && !plan.FallbackSlicing {
-		compiled, err := compileFilters(cfg.Headers, filters)
-		if err != nil {
-			return 0, err
-		}
 		matchCount := 0
 		transformer := func(physicalRowIdx int, cells []string) ([]RowAction, error) {
 			if cells == nil {
@@ -384,7 +401,9 @@ func streamUpdateWorkfile(
 				return []RowAction{{Type: ActionKeep}}, nil
 			}
 
-			if matchesCompiledRow(cells, compiled) {
+			matched := MatchesRowBound(cells, boundFilters)
+
+			if matched {
 				isTargeted := plan.MatchesTarget(matchCount)
 				matchCount++
 				if isTargeted {

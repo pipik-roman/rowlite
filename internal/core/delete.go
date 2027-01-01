@@ -17,6 +17,9 @@ func DeleteWithOptions(
 	allowAll bool,
 	dryRun bool,
 ) (int, error) {
+	if err := posOpts.Validate(); err != nil {
+		return 0, err
+	}
 	// Step 1: Precondition check (Optimistic Concurrency Control)
 	if ifMatch != "" {
 		currentETag, err := ComputeFileETag(filePath)
@@ -59,14 +62,15 @@ func DeleteWithOptions(
 	}
 
 	// Step 6: Determine pushdown strategy (Single-Pass vs Two-Pass)
+	boundFilters, err := CompileFilters(cfg.Headers, filters)
+	if err != nil {
+		return 0, err
+	}
+
 	plan := PlanPushdown(posOpts)
 
 	// Single-Pass execution for forward queries (StrategyEarlyExit, StrategyAll)
 	if (plan.Strategy == StrategyEarlyExit || plan.Strategy == StrategyAll) && !plan.FallbackSlicing {
-		compiled, err := compileFilters(cfg.Headers, filters)
-		if err != nil {
-			return 0, err
-		}
 		matchCount := 0
 		transformer := func(physicalRowIdx int, cells []string) ([]RowAction, error) {
 			if cells == nil {
@@ -78,7 +82,9 @@ func DeleteWithOptions(
 				return []RowAction{{Type: ActionKeep}}, nil
 			}
 
-			if matchesCompiledRow(cells, compiled) {
+			matched := MatchesRowBound(cells, boundFilters)
+
+			if matched {
 				isTargeted := plan.MatchesTarget(matchCount)
 				matchCount++
 				if isTargeted {

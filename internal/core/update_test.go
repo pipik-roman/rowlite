@@ -724,3 +724,284 @@ rowlite:
 		t.Errorf("expected UPDATE record in journal, got: %s", string(data))
 	}
 }
+
+func TestCompileRowUpdate_AuditAndJournal(t *testing.T) {
+	ts := "2026-08-20 16:30:00"
+
+	t.Run("insert-only audit columns are never stamped", func(t *testing.T) {
+		headers := []string{"id", "status", "Created At", "inserted_at"}
+		cfg := TableConfig{
+			Headers:      headers,
+			AuditIndices: []int{2, 3},
+		}
+
+		plan, err := compileRowUpdate(headers, map[string]string{"status": "done"}, cfg, ts)
+		if err != nil {
+			t.Fatalf("compileRowUpdate failed: %v", err)
+		}
+		if plan.journalPayload != nil {
+			t.Errorf("expected nil journalPayload when JournalLog is empty, got %v", plan.journalPayload)
+		}
+
+		got := plan.apply([]string{"1", "open", "2026-01-01 00:00:00", "2026-01-01 00:00:00"})
+		want := []string{"1", "done", "2026-01-01 00:00:00", "2026-01-01 00:00:00"}
+		for i := range want {
+			if got[i] != want[i] {
+				t.Errorf("col %d: got %q, want %q", i, got[i], want[i])
+			}
+		}
+	})
+
+	t.Run("auto-stamped edit audit column and journal payload when enabled", func(t *testing.T) {
+		headers := []string{"id", "status", "Created At", "Modified At"}
+		cfg := TableConfig{
+			Headers:      headers,
+			Audit:        AuditConfig{Insert: "Created At", Edit: "Modified At"},
+			AuditIndices: []int{2, 3},
+			JournalLog:   "journal.log.md",
+		}
+
+		plan, err := compileRowUpdate(headers, map[string]string{"status": "done"}, cfg, ts)
+		if err != nil {
+			t.Fatalf("compileRowUpdate failed: %v", err)
+		}
+		if plan.journalPayload == nil {
+			t.Fatalf("expected non-nil journalPayload when JournalLog is set")
+		}
+		if plan.journalPayload["status"] != "done" || plan.journalPayload["Modified At"] != ts {
+			t.Errorf("unexpected journalPayload: %+v", plan.journalPayload)
+		}
+		if _, hasCreated := plan.journalPayload["Created At"]; hasCreated {
+			t.Errorf("insert audit column should not be in journalPayload: %+v", plan.journalPayload)
+		}
+
+		got := plan.apply([]string{"1", "open", "2026-01-01 00:00:00", "2026-01-02 00:00:00"})
+		if got[1] != "done" || got[2] != "2026-01-01 00:00:00" || got[3] != ts {
+			t.Errorf("unexpected updated row: %v", got)
+		}
+	})
+
+	t.Run("explicitly overridden edit audit column preserves caller value", func(t *testing.T) {
+		headers := []string{"id", "status", "Modified At"}
+		cfg := TableConfig{
+			Headers:      headers,
+			Audit:        AuditConfig{Edit: "Modified At"},
+			AuditIndices: []int{2},
+			JournalLog:   "journal.log.md",
+		}
+		customTS := "2025-12-31 23:59:59"
+
+		plan, err := compileRowUpdate(headers, map[string]string{"status": "done", "Modified At": customTS}, cfg, ts)
+		if err != nil {
+			t.Fatalf("compileRowUpdate failed: %v", err)
+		}
+		if plan.journalPayload["Modified At"] != customTS {
+			t.Errorf("expected journalPayload Modified At=%q, got %q", customTS, plan.journalPayload["Modified At"])
+		}
+
+		got := plan.apply([]string{"1", "open", "2026-01-01 00:00:00"})
+		if got[2] != customTS {
+			t.Errorf("expected Modified At=%q, got %q", customTS, got[2])
+		}
+	})
+
+	t.Run("short and wide input rows", func(t *testing.T) {
+		headers := []string{"id", "name", "status", "Modified At"}
+		cfg := TableConfig{
+			Headers:      headers,
+			Audit:        AuditConfig{Edit: "Modified At"},
+			AuditIndices: []int{3},
+		}
+
+		plan, err := compileRowUpdate(headers, map[string]string{"status": "active"}, cfg, ts)
+		if err != nil {
+			t.Fatalf("compileRowUpdate failed: %v", err)
+		}
+
+		shortRow := plan.apply([]string{"1"})
+		if len(shortRow) != len(headers) {
+			t.Fatalf("expected length %d, got %d", len(headers), len(shortRow))
+		}
+		if shortRow[0] != "1" || shortRow[1] != "" || shortRow[2] != "active" || shortRow[3] != ts {
+			t.Errorf("unexpected shortRow result: %v", shortRow)
+		}
+
+		wideRow := plan.apply([]string{"2", "Bob", "pending", "old", "extra1", "extra2"})
+		if len(wideRow) != len(headers) {
+			t.Fatalf("expected length %d, got %d", len(headers), len(wideRow))
+		}
+		if wideRow[0] != "2" || wideRow[1] != "Bob" || wideRow[2] != "active" || wideRow[3] != ts {
+			t.Errorf("unexpected wideRow result: %v", wideRow)
+		}
+	})
+
+	t.Run("required column error on empty or whitespace value", func(t *testing.T) {
+		headers := []string{"id", "task", "status"}
+		cfg := TableConfig{
+			Headers:         headers,
+			RequiredIndices: []int{1},
+		}
+
+		_, err := compileRowUpdate(headers, map[string]string{"task": "   "}, cfg, ts)
+		if err == nil {
+			t.Fatalf("expected required column error, got nil")
+		}
+		if !strings.Contains(err.Error(), `constraint violation: column "task" is required and cannot be set to empty`) {
+			t.Errorf("unexpected error message: %v", err)
+		}
+	})
+}
+
+func TestUpdateBulkPaths_AuditAndJournal(t *testing.T) {
+	t.Run("inMemoryUpdateAndSort with edit audit and journal", func(t *testing.T) {
+		dir := t.TempDir()
+		filePath := filepath.Join(dir, "sorted.md")
+		journalPath := filepath.Join(dir, "journal.log.md")
+		content := `---
+rowlite:
+  unique: [id]
+  sort: "priority:asc"
+  audit:
+    insert: "Created At"
+    edit: "Modified At"
+  journal_log: "` + strings.ReplaceAll(journalPath, `\`, `/`) + `"
+---
+| id | priority | Created At | Modified At |
+| --- | --- | --- | --- |
+| 1 | 20 | 2026-01-01 00:00:00 | 2026-01-01 00:00:00 |
+| 2 | 30 | 2026-01-02 00:00:00 | 2026-01-02 00:00:00 |
+`
+		if err := os.WriteFile(filePath, []byte(content), 0644); err != nil {
+			t.Fatalf("write table: %v", err)
+		}
+
+		count, err := UpdateWithOptions(
+			context.Background(),
+			filePath,
+			[]string{"priority != 10"},
+			PositionalOptions{},
+			map[string]string{"priority": "10"},
+			"",
+			false,
+			false,
+		)
+		if err != nil {
+			t.Fatalf("UpdateWithOptions failed: %v", err)
+		}
+		if count != 2 {
+			t.Fatalf("expected 2 updated rows, got %d", count)
+		}
+
+		_, rows, err := ParseFrontmatterAndContent(context.Background(), filePath, ContentModeAll)
+		if err != nil {
+			t.Fatalf("parse table: %v", err)
+		}
+		if rows[0][2] != "2026-01-01 00:00:00" || rows[1][2] != "2026-01-02 00:00:00" {
+			t.Errorf("Created At should not change: %v", rows)
+		}
+		if rows[0][3] == "2026-01-01 00:00:00" || rows[1][3] == "2026-01-02 00:00:00" {
+			t.Errorf("Modified At should be auto-stamped: %v", rows)
+		}
+		if rows[0][3] != rows[1][3] {
+			t.Errorf("expected same batch timestamp across rows, got %q and %q", rows[0][3], rows[1][3])
+		}
+
+		jBytes, err := os.ReadFile(journalPath)
+		if err != nil {
+			t.Fatalf("read journal: %v", err)
+		}
+		jStr := string(jBytes)
+		if !strings.Contains(jStr, "| UPDATE | 1 |") || !strings.Contains(jStr, "| UPDATE | 2 |") || !strings.Contains(jStr, `"Modified At"`) {
+			t.Errorf("unexpected journal output:\n%s", jStr)
+		}
+	})
+
+	t.Run("streamUpdateWorkfile two-pass tail with explicit edit audit override and journal", func(t *testing.T) {
+		dir := t.TempDir()
+		filePath := filepath.Join(dir, "tail.md")
+		journalPath := filepath.Join(dir, "journal.log.md")
+		content := `---
+rowlite:
+  unique: [id]
+  audit:
+    insert: "Created At"
+    edit: "Modified At"
+  journal_log: "` + strings.ReplaceAll(journalPath, `\`, `/`) + `"
+---
+| id | status | Created At | Modified At |
+| --- | --- | --- | --- |
+| 1 | open | 2026-01-01 00:00:00 | 2026-01-01 00:00:00 |
+| 2 | open | 2026-01-02 00:00:00 | 2026-01-02 00:00:00 |
+| 3 | open | 2026-01-03 00:00:00 | 2026-01-03 00:00:00 |
+`
+		if err := os.WriteFile(filePath, []byte(content), 0644); err != nil {
+			t.Fatalf("write table: %v", err)
+		}
+
+		tail := 2
+		customTS := "2026-05-05 12:00:00"
+		count, err := UpdateWithOptions(
+			context.Background(),
+			filePath,
+			[]string{"status == open"},
+			PositionalOptions{Tail: &tail},
+			map[string]string{"status": "closed", "Modified At": customTS},
+			"",
+			false,
+			false,
+		)
+		if err != nil {
+			t.Fatalf("UpdateWithOptions failed: %v", err)
+		}
+		if count != 2 {
+			t.Fatalf("expected 2 updated rows, got %d", count)
+		}
+
+		_, rows, err := ParseFrontmatterAndContent(context.Background(), filePath, ContentModeAll)
+		if err != nil {
+			t.Fatalf("parse table: %v", err)
+		}
+		if rows[0][1] != "open" || rows[1][1] != "closed" || rows[2][1] != "closed" {
+			t.Errorf("unexpected statuses: %v", rows)
+		}
+		if rows[1][3] != customTS || rows[2][3] != customTS {
+			t.Errorf("expected explicit Modified At=%q on tail rows, got %v", customTS, rows)
+		}
+
+		jBytes, err := os.ReadFile(journalPath)
+		if err != nil {
+			t.Fatalf("read journal: %v", err)
+		}
+		jStr := string(jBytes)
+		if !strings.Contains(jStr, "| UPDATE | 2 |") || !strings.Contains(jStr, "| UPDATE | 3 |") || !strings.Contains(jStr, customTS) {
+			t.Errorf("unexpected journal output:\n%s", jStr)
+		}
+	})
+}
+
+func BenchmarkCompiledRowUpdate_Batch10k_WithAuditIndices(b *testing.B) {
+	headers := []string{"Task ID", "Task Description", "Category Name", "Priority Level", "Status State", "Score Metric", "Created At"}
+	row := []string{"5000", "Sample Task #5000", "Backend", "Normal", "in_progress", "42.5", "2026-01-01 10:00:00"}
+	updates := map[string]string{"Priority Level": "Urgent", "Status State": "completed"}
+	cfg := TableConfig{
+		Headers: headers,
+		Audit: AuditConfig{
+			Insert: "Created At",
+		},
+		AuditIndices: []int{6},
+	}
+	ts := "2026-08-20 16:30:00"
+
+	for b.Loop() {
+		plan, err := compileRowUpdate(headers, updates, cfg, ts)
+		if err != nil {
+			b.Fatalf("compileRowUpdate failed: %v", err)
+		}
+		for range 10000 {
+			newRow := plan.apply(row)
+			if len(newRow) != len(headers) {
+				b.Fatalf("unexpected row length: %d", len(newRow))
+			}
+		}
+	}
+}

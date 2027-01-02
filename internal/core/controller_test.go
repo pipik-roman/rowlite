@@ -218,6 +218,41 @@ func TestSelectRowsAndHelpers(t *testing.T) {
 	}
 }
 
+func TestInitChecksSortBeforeCreatingTempFile(t *testing.T) {
+	// A missing parent would make the temporary file fail first.
+	path := filepath.Join(t.TempDir(), "missing", "tasks.md")
+	cfg := core.TableConfig{Sort: "Name:asc,Missing:desc"}
+	err := core.InitTable(t.Context(), path, []string{"Name"}, cfg)
+	if err == nil || !strings.Contains(err.Error(), `sort column "Missing" not found`) {
+		t.Fatalf("expected a sort column error, got %v", err)
+	}
+}
+
+func TestUnknownSortColumnInFrontmatter(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "tasks.md")
+	input := "---\nrowlite:\n  sort: Name:asc,Missing:desc\n---\n| Name |\n| --- |\n| Ada |\n"
+	if err := os.WriteFile(path, []byte(input), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	_, _, parseErr := core.ParseFrontmatterAndContent(t.Context(), path, core.ContentModeNone)
+	_, countErr := core.Count(t.Context(), path, nil)
+	for reader, err := range map[string]error{"parse": parseErr, "count": countErr} {
+		if err == nil || !strings.Contains(err.Error(), `sort column "Missing" not found`) {
+			t.Errorf("%s: expected a sort column error, got %v", reader, err)
+		}
+	}
+
+	// Supplying fresh rules must not overwrite a table whose rows could not be read.
+	err := core.InitTable(t.Context(), path, []string{"Name"}, core.TableConfig{Sort: "Name desc"})
+	if err == nil {
+		t.Error("expected an error reading the existing table")
+	}
+	if data, err := os.ReadFile(path); err != nil || string(data) != input {
+		t.Errorf("existing table changed: %q, %v", data, err)
+	}
+}
+
 func TestSortRows(t *testing.T) {
 	headers := []string{"id", "value"}
 	rows := [][]string{
@@ -1242,5 +1277,3 @@ func TestCompiledFilters_SelectRowsAndStream(t *testing.T) {
 		}
 	})
 }
-
-

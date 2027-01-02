@@ -983,6 +983,12 @@ func normalizeInitSort(headers []string, rule string) (string, error) {
 
 // InitTable writes or updates a GFM table with YAML frontmatter configuration
 func InitTable(ctx context.Context, filePath string, columns []string, cfg TableConfig) error {
+	return InitTableWithOptions(ctx, filePath, columns, cfg, "")
+}
+
+// InitTableWithOptions writes or updates a GFM table with YAML frontmatter configuration
+// and optional optimistic concurrency control (OCC) precondition validation via ifMatch.
+func InitTableWithOptions(ctx context.Context, filePath string, columns []string, cfg TableConfig, ifMatch string) error {
 	if len(columns) == 0 {
 		return fmt.Errorf("columns list cannot be empty")
 	}
@@ -1023,14 +1029,36 @@ func InitTable(ctx context.Context, filePath string, columns []string, cfg Table
 	var existingRows [][]string
 	var oldHeaders []string
 	var alignments []string
-	if info, err := os.Stat(filePath); err == nil && info.Size() > 0 {
-		cfgParsed, rows, parseErr := ParseFrontmatterAndContent(ctx, filePath, ContentModeAll)
-		if parseErr != nil {
-			return fmt.Errorf("failed to read existing table: %w", parseErr)
+	if info, err := os.Stat(filePath); err == nil {
+		if info.Size() > 0 {
+			cfgParsed, rows, parseErr := ParseFrontmatterAndContent(ctx, filePath, ContentModeAll)
+			if parseErr != nil {
+				if ifMatch != "" {
+					currentETag, etagErr := ComputeFileETag(filePath)
+					if etagErr != nil {
+						return etagErr
+					}
+					if err := VerifyETag(ifMatch, currentETag); err != nil {
+						return err
+					}
+				}
+				return fmt.Errorf("failed to read existing table: %w", parseErr)
+			}
+			if err := VerifyETag(ifMatch, cfgParsed.ETag); err != nil {
+				return err
+			}
+			existingRows = rows
+			oldHeaders = cfgParsed.Headers
+			alignments = cfgParsed.Alignments
+		} else if ifMatch != "" {
+			currentETag, etagErr := ComputeFileETag(filePath)
+			if etagErr != nil {
+				return etagErr
+			}
+			if err := VerifyETag(ifMatch, currentETag); err != nil {
+				return err
+			}
 		}
-		existingRows = rows
-		oldHeaders = cfgParsed.Headers
-		alignments = cfgParsed.Alignments
 	}
 
 	if len(alignments) == 0 {
@@ -1407,8 +1435,18 @@ func AppendRowWithOptions(ctx context.Context, filePath string, rowMap map[strin
 
 // SortTableAction sorts the table either one-time or triggers auto-sorting configuration updates
 func SortTableAction(ctx context.Context, filePath string, byRule string, trigger bool) error {
+	return SortTableActionWithOptions(ctx, filePath, byRule, trigger, "")
+}
+
+// SortTableActionWithOptions sorts the table either one-time or triggers auto-sorting configuration updates
+// with optional optimistic concurrency control (OCC) precondition validation via ifMatch.
+func SortTableActionWithOptions(ctx context.Context, filePath string, byRule string, trigger bool, ifMatch string) error {
 	cfg, rows, err := ParseFrontmatterAndContent(ctx, filePath, ContentModeAll)
 	if err != nil {
+		return err
+	}
+
+	if err := VerifyETag(ifMatch, cfg.ETag); err != nil {
 		return err
 	}
 
@@ -1422,7 +1460,7 @@ func SortTableAction(ctx context.Context, filePath string, byRule string, trigge
 
 	if trigger {
 		cfg.Sort = sortRule
-		return InitTable(ctx, filePath, cfg.Headers, cfg)
+		return InitTableWithOptions(ctx, filePath, cfg.Headers, cfg, ifMatch)
 	}
 
 	err = SortRows(cfg.Headers, rows, sortRule)

@@ -501,7 +501,7 @@ func ParseFrontmatterAndContent(ctx context.Context, filePath string, mode Conte
 			}
 			colIdx, _, err := ResolveColumn(headers, sortColName)
 			if err != nil {
-				return TableConfig{}, nil, fmt.Errorf("sort column %w", err)
+				return TableConfig{}, nil, fmt.Errorf("sort %w", err)
 			}
 			cfg.SortRules = append(cfg.SortRules, SortRule{ColIdx: colIdx, Dir: dir})
 		}
@@ -666,7 +666,11 @@ func SerializeConfig(cfg TableConfig) string {
 	}
 	if cfg.Sort != "" {
 		sb.WriteString("  sort: ")
-		sb.WriteString(cfg.Sort)
+		if strings.ContainsAny(cfg.Sort, "#[]{}&*!|>'\"%@`") {
+			sb.WriteString(strconv.Quote(cfg.Sort))
+		} else {
+			sb.WriteString(cfg.Sort)
+		}
 		sb.WriteByte('\n')
 	}
 	if cfg.Audit.Insert != "" || cfg.Audit.Edit != "" {
@@ -770,7 +774,7 @@ func SortRows(headers []string, rows [][]string, sortRule string) error {
 		}
 		colIdx, _, err := ResolveColumn(headers, colName)
 		if err != nil {
-			return fmt.Errorf("sort column %w", err)
+			return fmt.Errorf("sort %w", err)
 		}
 		rules = append(rules, SortRule{ColIdx: colIdx, Dir: dir})
 	}
@@ -944,6 +948,39 @@ func IsAuditColumn(colName string, cfg TableConfig) bool {
 	return IsInsertAuditColumn(colName, cfg) || IsEditAuditColumn(colName, cfg)
 }
 
+// Keep the stored column:direction syntax even when init accepts "column direction".
+func normalizeInitSort(headers []string, rule string) (string, error) {
+	parts := strings.Split(rule, ",")
+	for i, part := range parts {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			return "", fmt.Errorf("empty sort rule at position %d", i+1)
+		}
+		if name, dir, ok := strings.Cut(part, ":"); ok {
+			dir = strings.ToLower(strings.TrimSpace(dir))
+			if dir != defaultSortDir && dir != descSortDir {
+				return "", fmt.Errorf("invalid sort direction %q for %q: expected asc or desc", dir, name)
+			}
+			parts[i] = strings.TrimSpace(name) + ":" + dir
+			continue
+		}
+		parts[i] = part
+		j := strings.LastIndexAny(part, " \t")
+		if j < 0 {
+			continue
+		}
+		dir := strings.ToLower(part[j+1:])
+		if dir != defaultSortDir && dir != descSortDir {
+			continue
+		}
+		// A header such as "Task Desc" still denotes the whole column.
+		if _, _, err := ResolveColumn(headers, part); err != nil {
+			parts[i] = strings.TrimSpace(part[:j]) + ":" + dir
+		}
+	}
+	return strings.Join(parts, ","), nil
+}
+
 // InitTable writes or updates a GFM table with YAML frontmatter configuration
 func InitTable(ctx context.Context, filePath string, columns []string, cfg TableConfig) error {
 	return InitTableWithOptions(ctx, filePath, columns, cfg, "")
@@ -970,15 +1007,6 @@ func InitTableWithOptions(ctx context.Context, filePath string, columns []string
 		}
 	}
 
-	if cfg.Sort != "" {
-		parts := strings.SplitN(cfg.Sort, ":", 2)
-		sortCol := strings.TrimSpace(parts[0])
-		_, _, err := ResolveColumn(columns, sortCol)
-		if err != nil {
-			return fmt.Errorf("sort column %w", err)
-		}
-	}
-
 	if cfg.AutoIncrement.Column != "" {
 		_, _, err := ResolveColumn(columns, cfg.AutoIncrement.Column)
 		if err != nil {
@@ -986,42 +1014,36 @@ func InitTableWithOptions(ctx context.Context, filePath string, columns []string
 		}
 	}
 
-	// Build finalColumns by appending auto-generated audit columns to user columns list if not already present
-	var finalColumns []string
-	finalColumns = append(finalColumns, columns...)
-
-	if cfg.Audit.Insert != "" {
-		found := false
-		for _, c := range finalColumns {
-			if c == cfg.Audit.Insert {
-				found = true
-				break
-			}
+	// Resolve audit names just like sort keys so "Created At" and
+	// "created_at" never produce a second, empty column.
+	finalColumns := append([]string(nil), columns...)
+	for _, name := range []string{cfg.Audit.Insert, cfg.Audit.Edit} {
+		if name == "" {
+			continue
 		}
-		if !found {
-			finalColumns = append(finalColumns, cfg.Audit.Insert)
-		}
-	}
-
-	if cfg.Audit.Edit != "" {
-		found := false
-		for _, c := range finalColumns {
-			if c == cfg.Audit.Edit {
-				found = true
-				break
-			}
-		}
-		if !found {
-			finalColumns = append(finalColumns, cfg.Audit.Edit)
+		if _, _, err := ResolveColumn(finalColumns, name); err != nil {
+			finalColumns = append(finalColumns, name)
 		}
 	}
 
 	var existingRows [][]string
 	var oldHeaders []string
 	var alignments []string
-	if _, err := os.Stat(filePath); err == nil {
-		cfgParsed, rows, parseErr := ParseFrontmatterAndContent(ctx, filePath, ContentModeAll)
-		if parseErr == nil {
+	if info, err := os.Stat(filePath); err == nil {
+		if info.Size() > 0 {
+			cfgParsed, rows, parseErr := ParseFrontmatterAndContent(ctx, filePath, ContentModeAll)
+			if parseErr != nil {
+				if ifMatch != "" {
+					currentETag, etagErr := ComputeFileETag(filePath)
+					if etagErr != nil {
+						return etagErr
+					}
+					if err := VerifyETag(ifMatch, currentETag); err != nil {
+						return err
+					}
+				}
+				return fmt.Errorf("failed to read existing table: %w", parseErr)
+			}
 			if err := VerifyETag(ifMatch, cfgParsed.ETag); err != nil {
 				return err
 			}
@@ -1058,6 +1080,38 @@ func InitTableWithOptions(ctx context.Context, filePath string, columns []string
 
 	cfg.Headers = finalColumns
 	cfg.Alignments = alignments
+	if cfg.Sort != "" {
+		var err error
+		cfg.Sort, err = normalizeInitSort(finalColumns, cfg.Sort)
+		if err != nil {
+			return err
+		}
+	}
+
+	var mappedRows [][]string
+	for _, row := range existingRows {
+		newRow := make([]string, len(finalColumns))
+		for i, col := range finalColumns {
+			oldIdx := -1
+			for j, oh := range oldHeaders {
+				if oh == col {
+					oldIdx = j
+					break
+				}
+			}
+			if oldIdx != -1 && oldIdx < len(row) {
+				newRow[i] = row[oldIdx]
+			} else {
+				newRow[i] = ""
+			}
+		}
+		mappedRows = append(mappedRows, newRow)
+	}
+
+	if err := SortRows(finalColumns, mappedRows, cfg.Sort); err != nil {
+		return err
+	}
+
 	frontmatterStr := SerializeConfig(cfg)
 
 	tempFile, tempPath, err := createAtomicTempFile(filePath, 0644)
@@ -1094,30 +1148,6 @@ func InitTableWithOptions(ctx context.Context, filePath string, columns []string
 	}
 	if err != nil {
 		return err
-	}
-
-	var mappedRows [][]string
-	for _, row := range existingRows {
-		newRow := make([]string, len(finalColumns))
-		for i, col := range finalColumns {
-			oldIdx := -1
-			for j, oh := range oldHeaders {
-				if oh == col {
-					oldIdx = j
-					break
-				}
-			}
-			if oldIdx != -1 && oldIdx < len(row) {
-				newRow[i] = row[oldIdx]
-			} else {
-				newRow[i] = ""
-			}
-		}
-		mappedRows = append(mappedRows, newRow)
-	}
-
-	if cfg.Sort != "" {
-		_ = SortRows(finalColumns, mappedRows, cfg.Sort)
 	}
 
 	for _, row := range mappedRows {

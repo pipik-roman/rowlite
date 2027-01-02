@@ -317,20 +317,20 @@ const (
 
 // PushdownPlan specifies the execution parameters for stream scanning.
 type PushdownPlan struct {
-	Strategy       PushdownStrategy
-	MaxMatches     int          // Upper match bound for StrategyEarlyExit (scanner breaks when matchCount >= MaxMatches)
-	TargetSet      map[int]bool // Sparse match ordinals targeted (if non-nil)
-	ContinuousMin  int          // Inclusive starting match ordinal for continuous slice
-	ContinuousMax  int          // Inclusive ending match ordinal for continuous slice
-	IsContinuous   bool         // If true, match is targeted if ContinuousMin <= matchCount <= ContinuousMax
-	RingCapacity   int          // Capacity of circular ring buffer for StrategyRingBuffer
-	HeadCapacity   int          // Head capacity for StrategyDualPartition
-	TailCapacity   int          // Tail capacity for StrategyDualPartition
-	ApplyWindow    bool         // True if offset/limit window should be applied post-collection
-	WindowOffset   int
-	WindowLimit    *int
-	FallbackSlicing bool        // True if PositionalOptions.ApplyPositional should be executed on collected rows
-	OriginalOpts   PositionalOptions
+	Strategy        PushdownStrategy
+	MaxMatches      int          // Upper match bound for StrategyEarlyExit (scanner breaks when matchCount >= MaxMatches)
+	TargetSet       map[int]bool // Sparse match ordinals targeted (if non-nil)
+	ContinuousMin   int          // Inclusive starting match ordinal for continuous slice
+	ContinuousMax   int          // Inclusive ending match ordinal for continuous slice
+	IsContinuous    bool         // If true, match is targeted if ContinuousMin <= matchCount <= ContinuousMax
+	RingCapacity    int          // Capacity of circular ring buffer for StrategyRingBuffer
+	HeadCapacity    int          // Head capacity for StrategyDualPartition
+	TailCapacity    int          // Tail capacity for StrategyDualPartition
+	ApplyWindow     bool         // True if offset/limit window should be applied post-collection
+	WindowOffset    int
+	WindowLimit     *int
+	FallbackSlicing bool // True if PositionalOptions.ApplyPositional should be executed on collected rows
+	OriginalOpts    PositionalOptions
 }
 
 // MatchesTarget checks whether a 0-based match ordinal is targeted by this pushdown plan.
@@ -803,7 +803,7 @@ func scanTableRows(
 			}
 			colIdx, _, err := ResolveColumn(headers, sortColName)
 			if err != nil {
-				return TableConfig{}, fmt.Errorf("sort column %w", err)
+				return TableConfig{}, fmt.Errorf("sort %w", err)
 			}
 			cfg.SortRules = append(cfg.SortRules, SortRule{ColIdx: colIdx, Dir: dir})
 		}

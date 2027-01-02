@@ -1555,6 +1555,9 @@ func getFuzzySuggestion(headers []string, target string) string {
 	}
 
 	// 3. Dynamic Levenshtein distance scaling: threshold = max(2, len/3)
+	if len(targetLower) > maxFuzzyLen {
+		return ""
+	}
 	threshold := len(trimmed) / 3
 	if threshold < 2 {
 		threshold = 2
@@ -1564,15 +1567,28 @@ func getFuzzySuggestion(headers []string, target string) string {
 
 	for _, h := range headers {
 		hLower := strings.ToLower(h)
-		minDist := levenshtein(targetLower, hLower)
+		if len(hLower) > maxFuzzyLen {
+			continue
+		}
+
+		limit := bestDist
+		if limit > threshold {
+			limit = threshold
+		}
+		minDist := levenshteinWithLimit(targetLower, hLower, limit)
 
 		tokens := strings.FieldsFunc(hLower, func(r rune) bool {
 			return r == ' ' || r == '_' || r == '-'
 		})
-		for _, tok := range tokens {
-			d := levenshtein(targetLower, tok)
-			if d < minDist {
-				minDist = d
+		if !(len(tokens) == 1 && tokens[0] == hLower) {
+			for _, tok := range tokens {
+				if minDist == 0 {
+					break
+				}
+				d := levenshteinWithLimit(targetLower, tok, minDist-1)
+				if d < minDist {
+					minDist = d
+				}
 			}
 		}
 
@@ -1594,6 +1610,8 @@ func getFuzzySuggestion(headers []string, target string) string {
 	return ""
 }
 
+const maxFuzzyLen = 128
+
 func formatMultipleSuggestions(matches []string) string {
 	if len(matches) == 0 {
 		return ""
@@ -1611,34 +1629,63 @@ func formatMultipleSuggestions(matches []string) string {
 	return strings.Join(quoted[:len(quoted)-1], ", ") + " or " + quoted[len(quoted)-1]
 }
 
-func levenshtein(s, t string) int {
-	d := make([][]int, len(s)+1)
-	for i := range d {
-		d[i] = make([]int, len(t)+1)
+func levenshteinWithLimit(s, t string, maxDist int) int {
+	if maxDist < 0 {
+		return maxDist + 1
 	}
-	for i := range d {
-		d[i][0] = i
+	if s == t {
+		return 0
 	}
-	for j := range d[0] {
-		d[0][j] = j
+	if maxDist == 0 {
+		return 1
 	}
+	if len(s) > len(t) {
+		s, t = t, s
+	}
+	if len(t)-len(s) > maxDist {
+		return maxDist + 1
+	}
+	if len(s) == 0 {
+		return len(t)
+	}
+
+	prev := make([]int, len(s)+1)
+	curr := make([]int, len(s)+1)
+	for i := range prev {
+		prev[i] = i
+	}
+
 	for j := 1; j <= len(t); j++ {
+		curr[0] = j
+		rowMin := curr[0]
+		tj := t[j-1]
 		for i := 1; i <= len(s); i++ {
-			if s[i-1] == t[j-1] {
-				d[i][j] = d[i-1][j-1]
-			} else {
-				min := d[i-1][j] + 1
-				if d[i][j-1]+1 < min {
-					min = d[i][j-1] + 1
-				}
-				if d[i-1][j-1]+1 < min {
-					min = d[i-1][j-1] + 1
-				}
-				d[i][j] = min
+			cost := 1
+			if s[i-1] == tj {
+				cost = 0
+			}
+			v := prev[i] + 1
+			if curr[i-1]+1 < v {
+				v = curr[i-1] + 1
+			}
+			if prev[i-1]+cost < v {
+				v = prev[i-1] + cost
+			}
+			curr[i] = v
+			if v < rowMin {
+				rowMin = v
 			}
 		}
+		if rowMin > maxDist {
+			return maxDist + 1
+		}
+		prev, curr = curr, prev
 	}
-	return d[len(s)][len(t)]
+
+	if prev[len(s)] > maxDist {
+		return maxDist + 1
+	}
+	return prev[len(s)]
 }
 
 type contextKey string

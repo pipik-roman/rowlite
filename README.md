@@ -37,6 +37,7 @@ And that is how rowlite was born.
 - **Zero-config by default**: Works with standard markdown table, no configuration needed. If you need simple CRUD, just use it.
 - **Frontmatter-customization**: Advanced features can be triggered through frontmatter fields (`required`, `unique`, `sort`, `audit`, `journal_log`, `autoincrement`).
 - **Auto-increment columns**: Automatically generate sequential integer IDs (e.g. `id:10` or `id:1`) for omitted cells on append.
+- **Exact matches** accept `=` or `==` in the CLI and MCP.
 - **In-place updates**: Safely edits Markdown GFM tables without disturbing surrounding headings, notes, or descriptions in the document.
 - **Sorting and deduplication**: Declare primary columns and sorting columns for simple constraints and ordering.
 - **Append**: Simple operation to append new row at the end, ideal for logging tables, preventing find-and-replace issues and inefficiency AI agents tend to have.
@@ -116,7 +117,7 @@ rowlite mcp-setup --client copilot
 - `rowlite help` - See CLI help for details
 - `rowlite init <file> [--columns "id,name"] [--required "id,name"] [--autoincrement "id:10"] [--audit | --audit-insert | --audit-edit] [--unique "id"] [--sort "id:asc"] [--journal-log "journal.log"]` - Create new markdown table file or update frontmatter constraints in-place (also supports shorthand flags `-c`, `-r`, `-a`, `-i`, `-e`, or combined `-ie`, `-u`, `-s`, `-j`).
 - `rowlite structure <file>` - Display column names, alignments, constraints, audit log mappings, and current ETag checksum.
-- `rowlite list <file> [--where "..."] [--head N] [--tail N] [--index "..."] [--offset O] [--limit L] [--format auto|pretty|md|json|csv|tsv] [--include-row-number] [--include-metadata]` - Query, filter, and slice rows.
+- `rowlite list <file> [--where "..."] [--head N] [--tail N] [--index "..."] [--offset O] [--limit L] [--format auto|pretty|md|json|csv|tsv] [--include-row-number] [--include-metadata]` - Query, filter, and slice rows, e.g. `--where "id=1"`.
 - `rowlite count <file> [--where "..."] [--head N] [--tail N] [--index "..."] [--offset O] [--limit L]` - Count queried, filtered, or sliced rows.
 - `rowlite append <file> [data-string] [--row '{"col1": "val1"}'] [--if-match "<etag>" | --if-checksum "<etag>" | --checksum "<etag>"]` - Append a row formatted as JSON (supporting native primitives: numbers, booleans, and null) or CSV (or via stdin), applying validations and optional OCC precondition.
 - `rowlite update <file> [data-string] [--where "..."] [--set "col=val"] [--data '{"col":"val"}'] [--index "..."] [--head N] [--tail N] [--all] [--dry-run] [--if-match "<etag>"]` - Update matching rows in-place (supports native JSON primitives, pre-state isolation, auto-audit stamping, OCC, and `--all` conditionless safety).
@@ -151,10 +152,14 @@ When combined, positional flags slice directly within the filtered results (e.g.
 Filter rows based on column values. Column names are matched flexibly (e.g. `ITEM name`, `item_name`, or `item-name` all match the `Item Name` header).
 
 * **Supported Operators**:
-  * `==` : Exact match.
+  * `=` or `==` for an exact match. For example, `--where "id=1"` and `--where "id==1"` select the same rows.
   * `!=` : Not equal.
   * `like` : Case-insensitive text search.
   * `regex` : Regular expression match.
+
+An existing filter keeps its meaning. For example, `looks like rain=yes` searches the `looks` column for `rain=yes`. Use `looks like rain==yes` to compare the column named `looks like rain`.
+
+If both `rate` and `rate=usd` are columns, `rate=usd=8` compares `rate=usd` with `8`. To compare `rate` with the literal value `usd=8`, use `rate==usd=8`.
 
 #### 2. Selecting Rows by Position (0-Based Indexing)
 Target rows by line position or paginate through large datasets using **0-based indexing** (matching standard programming language array slicing like `table[0]` and Python `.iloc`):
@@ -217,7 +222,8 @@ Built in Go for speed, low memory overhead, and zero external dependencies. Benc
 | Operation | Execution Time |
 | :--- | :--- |
 | First Rows (`--head`) | **~2.6 ms** |
-| Exact Match (`--where`) | **~13.0 ms** |
+| Exact Match (`--where`, Windows) | **~13.0 ms** |
+| [Exact Match on macOS arm64](benchmarks/2027-01-02_172940_where_equality.md) | **~8.48 ms** (`=`) / **~8.30 ms** (`==`) |
 | Fast Count (no filters) | **~14.3 ms** |
 | Add Row (Auto-Increment + Audit) | **~15.2 ms** |
 | Text Search (`like`) | **~16.5 ms** |

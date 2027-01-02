@@ -24,6 +24,21 @@ func TestParseFilter(t *testing.T) {
 			want: core.Filter{Column: "status", Operator: "==", Value: "TODO"},
 		},
 		{
+			name: "single equals",
+			expr: "id=1",
+			want: core.Filter{Column: "id", Operator: "==", Value: "1"},
+		},
+		{
+			name: "empty equality value",
+			expr: "note=",
+			want: core.Filter{Column: "note", Operator: "==", Value: ""},
+		},
+		{
+			name: "existing double equals precedence",
+			expr: "token!=YQ==",
+			want: core.Filter{Column: "token!=YQ", Operator: "==", Value: ""},
+		},
+		{
 			name: "inequality spaces",
 			expr: "priority != high",
 			want: core.Filter{Column: "priority", Operator: "!=", Value: "high"},
@@ -32,6 +47,11 @@ func TestParseFilter(t *testing.T) {
 			name: "like operator",
 			expr: "name like task",
 			want: core.Filter{Column: "name", Operator: "like", Value: "task"},
+		},
+		{
+			name: "like takes precedence over regex without equals",
+			expr: "item regex rain like yes",
+			want: core.Filter{Column: "item regex rain", Operator: "like", Value: "yes"},
 		},
 		{
 			name: "regex operator",
@@ -51,6 +71,100 @@ func TestParseFilter(t *testing.T) {
 				t.Errorf("ParseFilter() got = %v, want %v", got, tt.want)
 			}
 		})
+	}
+}
+
+func TestWhereOperatorInHeader(t *testing.T) {
+	headers := []string{"looks", "looks like rain", "rate", "rate=usd", "foo regex bar", "label", "rate=usd=day", "Item Name"}
+	rows := [][]string{
+		{"sunny", "yes", "free", "8", "A", "key=1", "7", "a==b!=c"},
+		{"rain==yes", "no", "usd==8", "9", "B", "other", "6", "other"},
+		{"rain!=yes", "no", "usd like 8", "9", "B", "other", "6", "other"},
+	}
+	for _, expr := range []string{
+		"looks like rain==yes", "looks like rain!=no",
+		"rate=usd==8", "rate=usd=8", "foo regex bar!=B",
+		"rate=usd=day==7", "rate=usd=day=7", "rate=usd=day!=6",
+		"rate=usd like 8", "rate=usd regex ^8$", "rate=usdlike8", "rate=usdregex^8$",
+		"rate=usd=day regex ^7$", "rate=usd=daylike7",
+		"Item Name = a==b!=c", "label=key=1",
+		"label regex ^key=1$", "label like key=1", "labelregex^key=1$", "labellikeey=1",
+	} {
+		t.Run(expr, func(t *testing.T) {
+			filter, err := core.ParseFilter(expr)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := core.SelectRows(headers, rows, []core.Filter{filter})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(got.Indices(), []int{0}) {
+				t.Errorf("got rows %v, want [0]", got.Indices())
+			}
+		})
+	}
+}
+
+func TestExistingFilterBeforeSingleEquals(t *testing.T) {
+	headers := []string{"looks", "looks like rain", "key", "keyregex"}
+	rows := [][]string{
+		{"rain=yes", "no", "abc=8", "no"},
+		{"sunny", "yes", "other", "8"},
+	}
+	for expr, want := range map[string]int{
+		"looks like rain=yes":  0,
+		"looks like rain==yes": 1,
+		"keyregex=8":           0,
+		"keyregex==8":          1,
+	} {
+		filter, err := core.ParseFilter(expr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := core.SelectRows(headers, rows, []core.Filter{filter})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(got.Indices(), []int{want}) {
+			t.Errorf("%q selected rows %v, want [%d]", expr, got.Indices(), want)
+		}
+	}
+}
+
+func TestWhereCompactOperatorNeedsColumn(t *testing.T) {
+	// An empty prefix normalizes to the same name as the "_" header.
+	headers := []string{"_", "like", "regexval"}
+	rows := [][]string{
+		{"other", "abc=8", "8"},
+		{"regex=8 val=8", "other", "other"},
+	}
+	for _, expr := range []string{"likeregex=8", "regexval=8"} {
+		filter, err := core.ParseFilter(expr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := core.SelectRows(headers, rows, []core.Filter{filter})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(got.Indices(), []int{0}) {
+			t.Errorf("%q selected rows %v, want [0]", expr, got.Indices())
+		}
+	}
+}
+
+func TestWhereMissingColumnDoesNotSwitchOperator(t *testing.T) {
+	// These conditions already use the original operators. An unknown
+	// column must not turn a failed update or delete into a successful one.
+	for _, expr := range []string{"item like rain!=yes", "item regex ^rain==yes$", "item!=YQ==", "item like rain!=yes=a"} {
+		filter, err := core.ParseFilter(expr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := core.CompileFilters([]string{"item"}, []core.Filter{filter}); err == nil || !strings.Contains(err.Error(), "not found") {
+			t.Errorf("%q got %v, want a missing column error", expr, err)
+		}
 	}
 }
 

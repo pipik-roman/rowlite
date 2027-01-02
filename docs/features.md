@@ -66,7 +66,7 @@ Scans, filters, projects, and paginates table rows.
 | Parameter / Flag | CLI Flag | MCP Argument | Type | Default | Description | MCP Evaluation & Architecture Rationale |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
 | **File Path** | `[file]` (Positional) | `file` | `string` | *(Required)* | Target Markdown table file path. | **Exposed in MCP**. Fundamental target identifier. |
-| **Filter Expressions** | `-w, --where` | `where` | `[]string` | `[]` | Filter expressions (`Col == val`, `Col != val`, `Col like regex`). | **Exposed in MCP**. Primary query selection mechanism. Syntax shared in server instructions. |
+| **Filter Expressions** | `-w, --where` | `where` | `[]string` | `[]` | Filter expressions (`Col = val`, `Col == val`, `Col != val`, `Col like text`, `Col regex pattern`). | **Exposed in MCP**. Primary query selection mechanism. Syntax shared in server instructions. |
 | **Row Limit** | `-l, --limit` | `limit` | `*int` | `nil` (all) | Maximum number of rows to return. | **Exposed in MCP**. Vital for LLM context window bounding and token budgeting. |
 | **Row Offset** | `-o, --offset` | `offset` | `int` | `0` | Number of matching rows to skip before returning. | **Exposed in MCP**. Essential for pagination across large datasets. |
 | **Column Projection** | `-c, --columns` | *Omitted* | `string` | `""` (all) | Comma-separated columns to project in output. | **CLI Only**. MCP returns structured JSON objects; agents filter fields in memory or inspect complete rows. |
@@ -99,7 +99,7 @@ Updates existing rows in-place based on filter expressions or 0-based positional
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
 | **File Path** | `[file]` (Positional) | `file` | `string` | *(Required)* | Target Markdown table file path. | **Exposed in MCP**. Fundamental target identifier. |
 | **Column Updates** | `-s, --set` | `set` | `map[string]string` | *(Required)* | Key-value pairs of columns and new cell values. | **Exposed in MCP**. Primary update payload. |
-| **Filter Expressions** | `-w, --where` | `where` | `[]string` | `[]` | Criteria for rows to update (`Col == val`). | **Exposed in MCP**. Primary mutation target selector. |
+| **Filter Expressions** | `-w, --where` | `where` | `[]string` | `[]` | Criteria for rows to update (`Col = val` or `Col == val`). | **Exposed in MCP**. Primary mutation target selector. |
 | **Positional Index** | `-i, --index` | `index` | `any` (`int` or `string`) | `nil` | Exact 0-based row index (`0`) or range (`"2..5"`). | **Exposed in MCP**. Enables high-performance direct single-row edits without scanning filter evaluation. |
 | **Optimistic Lock** | `--if-checksum` | `if_checksum` | `string` | `""` | Required table SHA-256 checksum. | **Exposed in MCP**. Essential concurrency guard for safe multi-agent collaborative editing. |
 | **All Rows Safety** | `--all` | *Omitted* | `bool` | `false` | Required flag to execute update without `--where`. | **CLI Only**. Human safety rail to prevent catastrophic accidental updates (`rowlite update t.md -s status=done`). In MCP, omitting selectors is prohibited. |

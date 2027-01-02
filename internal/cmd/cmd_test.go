@@ -315,16 +315,18 @@ func TestAppendAndListAndCountCmd(t *testing.T) {
 		t.Errorf("expected count 2, got: %s", countBuf.String())
 	}
 
-	// 6. Count rows with filter
-	countCmd2 := silenceCmd(cmd.NewCountCmd())
-	var countBuf2 bytes.Buffer
-	countCmd2.SetOut(&countBuf2)
-	countCmd2.SetArgs([]string{dbPath, "--where", "age==30"})
-	if err := countCmd2.Execute(); err != nil {
-		t.Fatalf("count with filter failed: %v", err)
-	}
-	if strings.TrimSpace(countBuf2.String()) != "1" {
-		t.Errorf("expected filtered count 1, got: %s", countBuf2.String())
+	// 6. Both equality spellings select the same row.
+	for _, expr := range []string{"age==30", "age=30"} {
+		countCmd := silenceCmd(cmd.NewCountCmd())
+		var out bytes.Buffer
+		countCmd.SetOut(&out)
+		countCmd.SetArgs([]string{dbPath, "--where", expr})
+		if err := countCmd.Execute(); err != nil {
+			t.Fatalf("count with filter %q failed: %v", expr, err)
+		}
+		if strings.TrimSpace(out.String()) != "1" {
+			t.Errorf("expected filtered count 1 for %q, got: %s", expr, out.String())
+		}
 	}
 }
 

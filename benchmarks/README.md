@@ -14,6 +14,7 @@ Measures latency profiles ($\text{ns/op}$), memory allocations ($\text{B/op}$, $
 
 | Timestamp | Milestone / State | Commit | Focus | Engine Performance Highlights |
 | :--- | :--- | :--- | :--- | :--- |
+| **2027-01-02 17:29:40** | [WHERE equality](2027-01-02_172940_where_equality.md) | Base `9ffc8f80` | `=` and `==` | 10k rows, disk and memory selection, filtered counts and MCP instructions. |
 | **2026-08-27 09:05:00** | [Table Row Deletion & Unified Streaming Engine](2026-08-27_090500_delete_and_unified_streaming.md) | `f43c105` | Streaming Deletion | StreamTransformTable engine, single-pass forward mutations (3x speedup), sequential `[]RowAction` model, and fail-fast validation. |
 | **2026-08-20 16:27:00** | [Streaming Table Updates](2026-08-20_162700_streaming_update.md) | `Working` | In-Place Mutation | Stream-based in-place updates ($\mathcal{O}(1)$ RAM), pre-state isolation, auto-audit stamping, and OCC preconditions. |
 | **2026-08-20 15:02:00** | [Optimistic Concurrency & Checksum](2026-08-20_150200_optimistic_concurrency_checksum.md) | `Working` | OCC Preconditions | Content-derived SHA-256 ETag checksums and `--if-match` / `--if-checksum` precondition validation. |
@@ -49,4 +50,5 @@ Tracks the schema footprint (property counts, raw serialized JSON bytes, and `cl
 
 | Architecture / Milestone | Snapshot | Scope | Properties | Schema Bytes | Schema Tokens (`cl100k_base`) | Highlights / Status |
 | :--- | :--- | :--- | :---: | :---: | :---: | :--- |
-| **Rowlite MCP Server** | [Latest Snapshot](2026-10-10_123346_mcp_schema_size.md) | 8 Tools | **22** | **2,928 B** | **811 tokens** | Minimal AI-First schema; enforced via `TestMCPSchemaSizeBudget` ($\le 22$ props, $\le 2,500$ B). |
+| **WHERE equality** | [Shared instructions](2027-01-02_172940_where_equality.md#mcp) | 8 Tools | **28** | **3,888 B** | **1,052 tokens** | Two more tokens in instructions. Tool definitions unchanged. |
+| **Rowlite MCP Server** | [October snapshot](2026-10-10_123346_mcp_schema_size.md) | 8 Tools | **22** | **2,928 B** | **811 tokens** | Minimal AI-First schema; enforced via `TestMCPSchemaSizeBudget` ($\le 22$ props, $\le 2,500$ B). |

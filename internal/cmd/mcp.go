@@ -380,7 +380,7 @@ func NewMcpServerWithManager(mgr *WorkspaceManager) *mcp.Server {
 		Name:    "rowlite",
 		Version: Version,
 	}, &mcp.ServerOptions{
-		Instructions: "Markdown GFM table engine. Column names match table headers; check structure if uncertain. Filter syntax for 'where': 'Col == val' (operators: ==, !=, like, regex). Sort syntax: 'Col:asc' or 'Col:desc'. Cell values in 'row'/'set' must be flat scalars (string, number, bool, null). File paths must be absolute, or relative to the workspace root. Writes verify the ETag observed on the session's last read or write; on PRECONDITION_FAILED, re-read with rowlite_list or rowlite_get_structure and retry.",
+		Instructions: "Markdown GFM table engine. Column names match table headers; check structure if uncertain. Filter syntax for 'where': 'Col == val' (operators: =, ==, !=, like, regex). Sort syntax: 'Col:asc' or 'Col:desc'. Cell values in 'row'/'set' must be flat scalars (string, number, bool, null). File paths must be absolute, or relative to the workspace root. Writes verify the ETag observed on the session's last read or write; on PRECONDITION_FAILED, re-read with rowlite_list or rowlite_get_structure and retry.",
 		RootsListChangedHandler: func(ctx context.Context, req *mcp.RootsListChangedRequest) {
 			if req != nil && req.Session != nil {
 				_ = mgr.UpdateRootsFromSession(ctx, req.Session)

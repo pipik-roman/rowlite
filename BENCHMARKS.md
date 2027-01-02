@@ -2,6 +2,10 @@
 
 This document details the performance benchmarks of `rowlite` across end-to-end (disk-to-result) and in-memory operations on large Markdown tables, implemented using the Go 1.24+ `testing.B.Loop()` standard.
 
+## WHERE equality on macOS arm64
+
+On 10,000 rows, `=` and `==` took 8.48 and 8.30 ms respectively including file parsing, and 43.75 and 43.76 µs in memory. The [three-run comparison](benchmarks/2027-01-02_172940_where_equality.md) includes the `develop` baseline, count queries and MCP measurements. The Windows results below use a different machine.
+
 ## Test Environment
 
 * **OS**: Windows 11 (amd64)

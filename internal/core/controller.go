@@ -172,6 +172,7 @@ type Filter struct {
 	Column   string
 	Operator string
 	Value    string
+	clause   string // Original WHERE text for column names containing operators.
 }
 
 // BoundFilter holds a pre-resolved column index and pre-compiled regex/case predicates for efficient row evaluation.
@@ -184,32 +185,37 @@ type BoundFilter struct {
 	Regex         *regexp.Regexp
 }
 
-// ParseFilter parses a WHERE condition like "priority==high"
-func ParseFilter(expr string) (Filter, error) {
-	var col, op, val string
-	if strings.Contains(expr, "==") {
-		parts := strings.SplitN(expr, "==", 2)
-		col, op, val = strings.TrimSpace(parts[0]), "==", strings.TrimSpace(parts[1])
-	} else if strings.Contains(expr, "!=") {
-		parts := strings.SplitN(expr, "!=", 2)
-		col, op, val = strings.TrimSpace(parts[0]), "!=", strings.TrimSpace(parts[1])
-	} else if strings.Contains(expr, " like ") {
-		parts := strings.SplitN(expr, " like ", 2)
-		col, op, val = strings.TrimSpace(parts[0]), "like", strings.TrimSpace(parts[1])
-	} else if strings.Contains(expr, " regex ") {
-		parts := strings.SplitN(expr, " regex ", 2)
-		col, op, val = strings.TrimSpace(parts[0]), "regex", strings.TrimSpace(parts[1])
-	} else {
-		// Fallbacks without spaces around operators
-		if idx := strings.Index(expr, "like"); idx > 0 {
-			col, op, val = strings.TrimSpace(expr[:idx]), "like", strings.TrimSpace(expr[idx+4:])
-		} else if idx := strings.Index(expr, "regex"); idx > 0 {
-			col, op, val = strings.TrimSpace(expr[:idx]), "regex", strings.TrimSpace(expr[idx+5:])
-		} else {
-			return Filter{}, fmt.Errorf("invalid filter expression: %s (must contain ==, !=, like, or regex)", expr)
+// legacyFilter returns the condition selected by the original operator
+// precedence, including the nonempty prefix required by compact forms.
+func legacyFilter(expr string) (Filter, bool) {
+	for _, op := range []string{"==", "!=", " like ", " regex ", "like", "regex"} {
+		col, val, ok := strings.Cut(expr, op)
+		if !ok || (col == "" && (op == "like" || op == "regex")) {
+			continue
 		}
+		return Filter{Column: strings.TrimSpace(col), Operator: strings.TrimSpace(op), Value: strings.TrimSpace(val)}, true
 	}
-	return Filter{Column: col, Operator: op, Value: val}, nil
+	return Filter{}, false
+}
+
+// ParseFilter parses a WHERE condition like "priority=high" or "priority==high".
+func ParseFilter(expr string) (Filter, error) {
+	f, found := legacyFilter(expr)
+	col, val, eq := strings.Cut(expr, "=")
+	if eq && !strings.HasSuffix(col, "!") && !strings.HasPrefix(val, "=") {
+		if !found {
+			f = Filter{Column: strings.TrimSpace(col), Operator: "==", Value: strings.TrimSpace(val)}
+		}
+		// Only ambiguous clauses need the table headers to choose a split.
+		if found || strings.Contains(val, "=") {
+			f.clause = expr
+		}
+		return f, nil
+	}
+	if found {
+		return f, nil
+	}
+	return Filter{}, fmt.Errorf("invalid filter expression: %s (must contain =, ==, !=, like, or regex)", expr)
 }
 
 // ParseFilters parses multiple WHERE conditions into a slice of Filter objects.
@@ -228,6 +234,53 @@ func ParseFilters(whereClauses []string) ([]Filter, error) {
 	return filters, nil
 }
 
+// A single '=' can also be part of a header or search term. Keep the
+// existing operator precedence whenever the original column still binds.
+func (f Filter) forHeaders(headers []string) Filter {
+	if f.clause == "" {
+		return f
+	}
+	_, legacy := legacyFilter(f.clause)
+	target := Normalize(f.Column)
+	columns := make(map[string]bool)
+	maxEquals := 0
+	for _, h := range headers {
+		n := strings.Count(h, "=")
+		// Without a legacy operator the first '=' is already our default.
+		// Only a longer column containing '=' could change that choice.
+		if !legacy && n == 0 {
+			continue
+		}
+		name := Normalize(h)
+		if legacy && name == target {
+			return f
+		}
+		columns[name] = true
+		maxEquals = max(maxEquals, n)
+	}
+
+	best := f
+	// For rate=usd=8, prefer a column named rate=usd over rate. Only
+	// consider as many separators as a column name can contain.
+	for i, c := range f.clause {
+		if c != '=' {
+			continue
+		}
+		if (i > 0 && f.clause[i-1] == '!') || strings.HasPrefix(f.clause[i:], "==") {
+			break
+		}
+		col := strings.TrimSpace(f.clause[:i])
+		if columns[Normalize(col)] {
+			best = Filter{Column: col, Operator: "==", Value: strings.TrimSpace(f.clause[i+1:])}
+		}
+		if maxEquals == 0 {
+			break
+		}
+		maxEquals--
+	}
+	return best
+}
+
 // CompileFilters pre-resolves column indices, validates operators, and pre-compiles regex patterns.
 // It fails fast if any column name is invalid or if a regex pattern fails to compile.
 func CompileFilters(headers []string, filters []Filter) ([]BoundFilter, error) {
@@ -236,6 +289,7 @@ func CompileFilters(headers []string, filters []Filter) ([]BoundFilter, error) {
 	}
 	bound := make([]BoundFilter, 0, len(filters))
 	for _, f := range filters {
+		f = f.forHeaders(headers)
 		colIdx, canonicalName, err := ResolveColumn(headers, f.Column)
 		if err != nil {
 			return nil, err

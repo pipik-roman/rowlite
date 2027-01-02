@@ -1348,7 +1348,7 @@ func NewListCmd() *cobra.Command {
 		},
 	}
 
-	cmd.Flags().StringSliceVar(&whereFlags, whereFlagName, nil, "WHERE conditions (supported operators: ==, !=, like, regex)")
+	cmd.Flags().StringSliceVar(&whereFlags, whereFlagName, nil, "WHERE conditions (supported operators: =, ==, !=, like, regex)")
 	cmd.Flags().StringVarP(&formatFlag, "format", "o", "auto", "Output format (auto, json, csv, tsv, md, pretty, expanded)")
 	cmd.Flags().BoolVar(&nowrapFlag, "nowrap", false, "Disable folding and word-wrapping; force unconstrained single-line grid")
 	cmd.Flags().BoolVarP(&expandedFlag, "expanded", "x", false, "Display records in expanded vertical key-value card view")
